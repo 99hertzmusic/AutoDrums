@@ -143,6 +143,9 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
         refreshStepButtons();
     };
 
+    addAndMakeVisible (libraryButton);
+    libraryButton.onClick = [this] { openLibraryMenu(); };
+
     addAndMakeVisible (importButton);
     importButton.onClick = [this] { openImportChooser(); };
 
@@ -288,7 +291,7 @@ void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
 
 void AutoDrumsAudioProcessorEditor::resized()
 {
-    auto actions = juce::Rectangle<int> (getWidth() - 930, 56, 880, 32);
+    auto actions = juce::Rectangle<int> (getWidth() - 1030, 56, 980, 32);
     generatorButton.setBounds (actions.removeFromLeft (82));
     actions.removeFromLeft (10);
     barsBox.setBounds (actions.removeFromLeft (86));
@@ -296,6 +299,8 @@ void AutoDrumsAudioProcessorEditor::resized()
     randomButton.setBounds (actions.removeFromLeft (94));
     actions.removeFromLeft (10);
     addButton.setBounds (actions.removeFromLeft (40));
+    actions.removeFromLeft (10);
+    libraryButton.setBounds (actions.removeFromLeft (88));
     actions.removeFromLeft (10);
     importButton.setBounds (actions.removeFromLeft (82));
     actions.removeFromLeft (10);
@@ -443,6 +448,57 @@ void AutoDrumsAudioProcessorEditor::openSampleChooser()
                           });
 }
 
+void AutoDrumsAudioProcessorEditor::openLibraryMenu()
+{
+    libraryFiles.clear();
+
+    juce::PopupMenu menu;
+    menu.addItem (1, "Factory House");
+    menu.addSeparator();
+
+    int itemId = 100;
+    for (const auto& dir : libraryDirectories())
+    {
+        dir.createDirectory();
+
+        juce::Array<juce::File> found;
+        dir.findChildFiles (found, juce::File::findFiles, true, "*.autodrums");
+
+        for (const auto& file : found)
+        {
+            libraryFiles.add (file);
+            menu.addItem (itemId++, file.getFileNameWithoutExtension());
+        }
+    }
+
+    if (! libraryFiles.isEmpty())
+        menu.addSeparator();
+
+    menu.addItem (2, "Import Template...");
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (libraryButton),
+                        [this] (int result)
+                        {
+                            if (result == 1)
+                            {
+                                audioProcessor.applyCurrentStylePattern();
+                                refreshAfterTemplateLoad();
+                                return;
+                            }
+
+                            if (result == 2)
+                            {
+                                openImportChooser();
+                                return;
+                            }
+
+                            const auto fileIndex = result - 100;
+                            if (fileIndex >= 0 && fileIndex < libraryFiles.size())
+                                if (audioProcessor.importTemplatePackage (libraryFiles.getReference (fileIndex)))
+                                    refreshAfterTemplateLoad();
+                        });
+}
+
 void AutoDrumsAudioProcessorEditor::openImportChooser()
 {
     chooser = std::make_unique<juce::FileChooser> ("Import AutoDrums template",
@@ -454,13 +510,7 @@ void AutoDrumsAudioProcessorEditor::openImportChooser()
                           {
                               const auto file = fc.getResult();
                               if (file.existsAsFile() && audioProcessor.importTemplatePackage (file))
-                              {
-                                  syncSampleControlsFromLane();
-                                  refreshSequencerLayout();
-                                  refreshLaneButtons();
-                                  refreshStepButtons();
-                                  repaint();
-                              }
+                                  refreshAfterTemplateLoad();
                           });
 }
 
@@ -483,6 +533,29 @@ void AutoDrumsAudioProcessorEditor::openSavePackageChooser()
 
                               audioProcessor.exportTemplatePackage (file);
                           });
+}
+
+void AutoDrumsAudioProcessorEditor::refreshAfterTemplateLoad()
+{
+    syncSampleControlsFromLane();
+    refreshSequencerLayout();
+    refreshLaneButtons();
+    refreshStepButtons();
+    repaint();
+}
+
+juce::Array<juce::File> AutoDrumsAudioProcessorEditor::libraryDirectories()
+{
+    juce::Array<juce::File> dirs;
+    dirs.add (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                    .getChildFile ("99Hertz")
+                    .getChildFile ("AutoDrums")
+                    .getChildFile ("Library"));
+    dirs.add (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                    .getChildFile ("99Hertz")
+                    .getChildFile ("AutoDrums")
+                    .getChildFile ("Library"));
+    return dirs;
 }
 
 juce::TextButton& AutoDrumsAudioProcessorEditor::buttonForLane (DrumLane lane)
@@ -538,9 +611,12 @@ juce::File AutoDrumsAudioProcessorEditor::createAudioExportFile()
 
 juce::StringArray AutoDrumsAudioProcessorEditor::createAudioStemExportFiles()
 {
-    const auto stamp = juce::Time::getCurrentTime().formatted ("%H%M%S");
-    const auto dir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
-                        .getChildFile ("AutoDrums Stems " + stamp);
+    const auto now = juce::Time::getCurrentTime();
+    const auto stamp = now.formatted ("%Y%m%d-%H%M%S") + "-" + juce::String (now.toMilliseconds());
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                        .getChildFile ("AutoDrums")
+                        .getChildFile ("StemExports")
+                        .getChildFile (stamp);
     return audioProcessor.exportAudioStems (dir);
 }
 

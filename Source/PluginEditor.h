@@ -111,6 +111,7 @@ private:
     juce::TextButton loadButton { "Load Sample" };
     juce::TextButton randomButton { "Random" };
     juce::TextButton addButton { "+" };
+    juce::TextButton libraryButton { "LIBRARY" };
     juce::TextButton importButton { "IMPORT" };
     juce::TextButton savePackageButton { "SAVE" };
     ExportButton exportMidiButton { "MIDI" };
@@ -132,6 +133,7 @@ private:
     std::unique_ptr<SliderAttachment> outputAttachment;
 
     std::unique_ptr<juce::FileChooser> chooser;
+    juce::Array<juce::File> libraryFiles;
     Retro909LookAndFeel retro909LookAndFeel;
     DrumLane selectedLane = DrumLane::kick;
     int visibleLaneCount = 7;
@@ -140,8 +142,11 @@ private:
     void selectLane (DrumLane lane);
     void loadFileForSelectedLane (const juce::File& file);
     void openSampleChooser();
+    void openLibraryMenu();
     void openImportChooser();
     void openSavePackageChooser();
+    void refreshAfterTemplateLoad();
+    static juce::Array<juce::File> libraryDirectories();
     juce::TextButton& buttonForLane (DrumLane lane);
     juce::String laneName (DrumLane lane) const;
     void drawProductLogo (juce::Graphics&, juce::Rectangle<int>);
