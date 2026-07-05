@@ -573,6 +573,11 @@ private:
         const auto bpm = position != nullptr && position->getBpm().hasValue() ? *position->getBpm() : fallbackBpm;
         const auto samplesPerStep = (60.0 / juce::jmax (1.0, bpm) / 4.0) * sr;
         const auto ppq = position != nullptr ? position->getPpqPosition() : std::optional<double>();
+        const auto loopPoints = position != nullptr && position->getIsLooping() ? position->getLoopPoints()
+                                                                                : std::optional<juce::AudioPlayHead::LoopPoints>();
+        const auto loopEndStep = loopPoints.hasValue() && loopPoints->ppqEnd > loopPoints->ppqStart
+                                   ? std::optional<double> (loopPoints->ppqEnd * 4.0)
+                                   : std::optional<double>();
 
         if (position != nullptr && ! position->getIsPlaying())
         {
@@ -595,6 +600,7 @@ private:
             const auto step = positiveModulo (absoluteStep, patternBars * stepsPerBar);
             const auto stepStart = std::floor (stepPhase);
             const auto localPhase = stepPhase - stepStart;
+            const auto crossedHostLoopEnd = loopEndStep.has_value() && stepPhase >= *loopEndStep;
 
             if (ppq.hasValue()
                 && lastAbsoluteStep != unsetStep
@@ -606,7 +612,7 @@ private:
                 lastAbsoluteStep = absoluteStep - 1;
             }
 
-            if (absoluteStep != lastAbsoluteStep && localPhase >= 0.0)
+            if (absoluteStep != lastAbsoluteStep && localPhase >= 0.0 && ! crossedHostLoopEnd)
             {
                 triggerStep (step, sample, samplesPerStep);
                 lastStep = step;

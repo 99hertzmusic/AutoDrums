@@ -142,6 +142,56 @@ bool soloFilteringWorks()
     return true;
 }
 
+bool loopEndDoesNotPreTriggerWrappedKick()
+{
+    constexpr double bpm = 130.0;
+    constexpr double sr = 44100.0;
+    DrumEngine engine;
+    engine.prepare (sr, 1024);
+    engine.setFallbackBpm (bpm);
+    engine.setPatternBars (1);
+    engine.applyStylePattern (GrooveStyle::house);
+
+    for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
+        for (int step = 0; step < DrumEngine::maxSteps; ++step)
+            engine.setStep ((DrumLane) lane, step, false, 0.0f);
+
+    engine.setStep (DrumLane::kick, 0, true, 1.0f);
+
+    juce::AudioPlayHead::PositionInfo position;
+    position.setBpm (bpm);
+    position.setIsPlaying (true);
+    position.setIsLooping (true);
+    position.setLoopPoints (juce::AudioPlayHead::LoopPoints { 0.0, 4.0 });
+
+    const auto samplesPerQuarter = sr * 60.0 / bpm;
+    position.setPpqPosition (4.0 - (256.0 / samplesPerQuarter));
+
+    juce::AudioBuffer<float> buffer (2, 1024);
+    juce::MidiBuffer midi;
+    engine.render (buffer, midi, &position, true);
+
+    const auto peak = bufferPeak (buffer);
+    if (peak > 0.000001f)
+    {
+        juce::Logger::writeToLog ("  loop-end wrap pre-triggered peak=" + juce::String (peak));
+        return false;
+    }
+
+    engine.reset();
+    position.setPpqPosition (0.0);
+    engine.render (buffer, midi, &position, true);
+
+    const auto downbeatPeak = bufferPeak (buffer);
+    if (downbeatPeak < 0.0001f)
+    {
+        juce::Logger::writeToLog ("  loop-start downbeat missing peak=" + juce::String (downbeatPeak));
+        return false;
+    }
+
+    return true;
+}
+
 bool runCase (GrooveStyle style, int bars, uint32_t seed)
 {
     DrumEngine engine;
@@ -248,6 +298,16 @@ int main()
     else
     {
         juce::Logger::writeToLog ("PASS solo filtering");
+    }
+
+    if (! loopEndDoesNotPreTriggerWrappedKick())
+    {
+        juce::Logger::writeToLog ("FAIL loop-end pre-trigger guard");
+        ++failures;
+    }
+    else
+    {
+        juce::Logger::writeToLog ("PASS loop-end pre-trigger guard");
     }
 
     for (auto style : styles)
