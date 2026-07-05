@@ -160,6 +160,7 @@ private:
     void refreshStepButtons();
     void refreshLaneButtons();
     void refreshSequencerLayout();
+    std::optional<DrumLane> laneAtEditorPosition (int x, int y) const;
     int currentPatternBars() const;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoDrumsAudioProcessorEditor)

@@ -353,8 +353,10 @@ bool AutoDrumsAudioProcessorEditor::isInterestedInFileDrag (const juce::StringAr
     return false;
 }
 
-void AutoDrumsAudioProcessorEditor::filesDropped (const juce::StringArray& files, int, int)
+void AutoDrumsAudioProcessorEditor::filesDropped (const juce::StringArray& files, int x, int y)
 {
+    const auto targetLane = laneAtEditorPosition (x, y).value_or (selectedLane);
+
     for (const auto& path : files)
     {
         const auto file = juce::File (path);
@@ -378,6 +380,7 @@ void AutoDrumsAudioProcessorEditor::filesDropped (const juce::StringArray& files
 
         if (ext == ".wav" || ext == ".aif" || ext == ".aiff")
         {
+            selectLane (targetLane);
             loadFileForSelectedLane (file);
             return;
         }
@@ -722,6 +725,31 @@ void AutoDrumsAudioProcessorEditor::refreshSequencerLayout()
 
         y += rowHeight + rowGap;
     }
+}
+
+std::optional<DrumLane> AutoDrumsAudioProcessorEditor::laneAtEditorPosition (int x, int y) const
+{
+    if (! sequencerViewport.getBounds().contains (x, y))
+        return std::nullopt;
+
+    const auto local = juce::Point<int> (x, y) - sequencerViewport.getPosition();
+    const auto contentY = local.y + sequencerViewport.getViewPositionY();
+
+    constexpr int headerHeight = 22;
+    constexpr int rowHeight = 30;
+    constexpr int rowGap = 5;
+    const auto rowStride = rowHeight + rowGap;
+    const auto yInRows = contentY - headerHeight;
+
+    if (yInRows < 0)
+        return std::nullopt;
+
+    const auto lane = yInRows / rowStride;
+    const auto withinRow = yInRows % rowStride;
+    if (lane < 0 || lane >= visibleLaneCount || lane >= DrumEngine::laneCount || withinRow >= rowHeight)
+        return std::nullopt;
+
+    return (DrumLane) lane;
 }
 
 int AutoDrumsAudioProcessorEditor::currentPatternBars() const
