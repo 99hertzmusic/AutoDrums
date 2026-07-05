@@ -4,6 +4,36 @@
 
 namespace
 {
+juce::String laneDisplayName (DrumLane lane)
+{
+    switch (lane)
+    {
+        case DrumLane::kick:       return "Kick";
+        case DrumLane::clap:       return "Clap";
+        case DrumLane::snare:      return "Snare";
+        case DrumLane::openHat:    return "Open Hat";
+        case DrumLane::closedHat:  return "Closed Hat";
+        case DrumLane::crash:      return "Crash";
+        case DrumLane::percussion: return "Perc";
+        case DrumLane::extra1:     return "Extra 1";
+        case DrumLane::extra2:     return "Extra 2";
+        case DrumLane::extra3:     return "Extra 3";
+        case DrumLane::extra4:     return "Extra 4";
+        case DrumLane::count:      break;
+    }
+
+    return "Loop";
+}
+
+int firstSoloLane (const std::bitset<DrumEngine::laneCount>& mask)
+{
+    for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
+        if (mask.test ((size_t) lane))
+            return lane;
+
+    return -1;
+}
+
 bool loadFactorySampleForLane (DrumEngine& engine, DrumLane lane)
 {
     struct FactorySample
@@ -73,7 +103,7 @@ void AutoDrumsAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
     engine.setDensity (apvts.getRawParameterValue ("density")->load());
     engine.setVariation (apvts.getRawParameterValue ("variation")->load());
-    engine.setSoloLane (soloLane);
+    engine.setSoloMask (soloMask);
 
     const auto position = getPlayHead() != nullptr ? getPlayHead()->getPosition() : std::optional<juce::AudioPlayHead::PositionInfo>();
     if (position.hasValue() && position->getBpm().hasValue())
@@ -156,6 +186,19 @@ void AutoDrumsAudioProcessor::setPatternBarsFromChoice (int choiceIndex)
     engine.setPatternBars (barsByChoice[juce::jlimit (0, 3, choiceIndex)]);
 }
 
+juce::String AutoDrumsAudioProcessor::getSoloLabel() const
+{
+    if (soloMask.none())
+        return "Full";
+
+    juce::StringArray names;
+    for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
+        if (soloMask.test ((size_t) lane))
+            names.add (laneDisplayName ((DrumLane) lane).retainCharacters ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"));
+
+    return names.joinIntoString ("-");
+}
+
 void AutoDrumsAudioProcessor::loadDefaultSamples()
 {
     const juce::ScopedLock lock (engineLock);
@@ -203,7 +246,12 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         laneXml->setAttribute ("release", engine.getLaneReleaseMs (drumLane));
     }
 
-    xml->setAttribute ("soloLane", soloLane);
+    juce::String soloBits;
+    for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
+        soloBits << (soloMask.test ((size_t) lane) ? "1" : "0");
+
+    xml->setAttribute ("soloMask", soloBits);
+    xml->setAttribute ("soloLane", firstSoloLane (soloMask));
 
     copyXmlToBinary (*xml, destData);
 }
@@ -218,8 +266,22 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
         const auto stateVersion = xml->getIntAttribute ("autoDrumsStateVersion", 0);
         const auto shouldMigrateLengthDefault = stateVersion < 5;
         const auto bongoPercPath = juce::String ("factory:Perc - Baker Bongo - C");
-        soloLane = xml->getIntAttribute ("soloLane", -1);
-        engine.setSoloLane (soloLane);
+
+        soloMask.reset();
+        const auto soloBits = xml->getStringAttribute ("soloMask");
+        if (soloBits.isNotEmpty())
+        {
+            for (int lane = 0; lane < DrumEngine::laneCount && lane < soloBits.length(); ++lane)
+                soloMask.set ((size_t) lane, soloBits[(int) lane] == '1');
+        }
+        else
+        {
+            const auto loadedSoloLane = xml->getIntAttribute ("soloLane", -1);
+            if (loadedSoloLane >= 0 && loadedSoloLane < DrumEngine::laneCount)
+                soloMask.set ((size_t) loadedSoloLane);
+        }
+
+        engine.setSoloMask (soloMask);
 
         if (auto* samples = xml->getChildByName ("samples"))
         {

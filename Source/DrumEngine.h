@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <bitset>
 
 enum class DrumLane
 {
@@ -80,7 +81,14 @@ public:
     float getLaneAttackMs (DrumLane lane) const { return laneAttackMs[(size_t) lane]; }
     float getLaneDecayMs (DrumLane lane) const { return laneDecayMs[(size_t) lane]; }
     float getLaneReleaseMs (DrumLane lane) const { return laneReleaseMs[(size_t) lane]; }
-    void setSoloLane (int lane) { soloLane = lane; }
+    void setSoloLane (int lane)
+    {
+        soloMask.reset();
+        if (lane >= 0 && lane < laneCount)
+            soloMask.set ((size_t) lane);
+    }
+    void setSoloMask (const std::bitset<laneCount>& mask) { soloMask = mask; }
+    std::bitset<laneCount> getSoloMask() const { return soloMask; }
 
     void setDefaultPattern()
     {
@@ -328,7 +336,7 @@ public:
         const auto lengthSteps = patternBars * stepsPerBar;
         for (int lane = 0; lane < laneCount; ++lane)
         {
-            if (soloLane >= 0 && lane != soloLane)
+            if (! shouldRenderLane (lane))
                 continue;
 
             for (int step = 0; step < lengthSteps; ++step)
@@ -469,7 +477,7 @@ private:
     static constexpr int unsetStep = std::numeric_limits<int>::min();
     int lastStep = -1;
     int lastAbsoluteStep = unsetStep;
-    int soloLane = -1;
+    std::bitset<laneCount> soloMask;
 
     void clearPattern()
     {
@@ -596,7 +604,7 @@ private:
         for (auto lane = 0; lane < laneCount; ++lane)
         {
             const auto drumLane = (DrumLane) lane;
-            if (soloLane >= 0 && lane != soloLane)
+            if (! shouldRenderLane (lane))
                 continue;
 
             const auto s = pattern[(size_t) lane][(size_t) step];
@@ -608,6 +616,11 @@ private:
             const auto laneOffset = (int) std::round (swingOffsetForStep (drumLane, step) * samplesPerStep);
             trigger (drumLane, offset + laneOffset, s.velocity * human * laneGain);
         }
+    }
+
+    bool shouldRenderLane (int lane) const
+    {
+        return soloMask.none() || soloMask.test ((size_t) lane);
     }
 
     double swingOffsetForStep (DrumLane lane, int step) const

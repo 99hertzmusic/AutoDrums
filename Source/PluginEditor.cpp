@@ -104,8 +104,7 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
         soloButton.setButtonText ("S");
         soloButton.onClick = [this, lane]
         {
-            const auto nextSolo = audioProcessor.getSoloLane() == lane ? -1 : lane;
-            audioProcessor.setSoloLane (nextSolo);
+            audioProcessor.toggleSoloLane (lane);
             refreshLaneButtons();
         };
 
@@ -509,15 +508,17 @@ void AutoDrumsAudioProcessorEditor::syncSampleControlsFromLane()
 
 juce::File AutoDrumsAudioProcessorEditor::createMidiExportFile()
 {
+    const auto stamp = juce::Time::getCurrentTime().formatted ("%H%M%S");
     const auto file = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
-                        .getChildFile ("AutoDrums Pattern.mid");
+                        .getChildFile ("AutoDrums " + audioProcessor.getSoloLabel() + " Pattern " + stamp + ".mid");
     return audioProcessor.exportMidiPattern (file) ? file : juce::File();
 }
 
 juce::File AutoDrumsAudioProcessorEditor::createAudioExportFile()
 {
+    const auto stamp = juce::Time::getCurrentTime().formatted ("%H%M%S");
     const auto file = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
-                        .getChildFile ("AutoDrums Loop.wav");
+                        .getChildFile ("AutoDrums " + audioProcessor.getSoloLabel() + " Loop " + stamp + ".wav");
     return audioProcessor.exportAudioLoop (file) ? file : juce::File();
 }
 
@@ -564,7 +565,7 @@ void AutoDrumsAudioProcessorEditor::refreshLaneButtons()
 
         auto& solo = soloButtons[(size_t) lane];
         solo.setVisible (lane < visibleLaneCount);
-        solo.setToggleState (audioProcessor.getSoloLane() == lane, juce::dontSendNotification);
+        solo.setToggleState (audioProcessor.isLaneSoloed (lane), juce::dontSendNotification);
         solo.setColour (juce::TextButton::buttonColourId, Pal::plastic);
         solo.setColour (juce::TextButton::textColourOffId, Pal::ink);
         solo.setColour (juce::TextButton::textColourOnId, Pal::orange);

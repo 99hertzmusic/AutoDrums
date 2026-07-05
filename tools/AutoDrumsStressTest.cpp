@@ -1,4 +1,5 @@
 #include <JuceHeader.h>
+#include <bitset>
 #include "../Source/DrumEngine.h"
 
 namespace
@@ -71,6 +72,71 @@ bool stoppedPlayheadMoveIsSilent()
             juce::Logger::writeToLog ("  stopped playhead rendered peak=" + juce::String (peak));
             return false;
         }
+    }
+
+    return true;
+}
+
+bool soloFilteringWorks()
+{
+    DrumEngine engine;
+    engine.prepare (44100.0, 512);
+    engine.setFallbackBpm (130.0);
+    engine.setPatternBars (1);
+    engine.applyStylePattern (GrooveStyle::house);
+
+    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> full (2, 4096);
+    engine.render (full, midi, nullptr, true);
+    const auto fullStartPeak = bufferPeak (full);
+
+    engine.reset();
+    engine.setSoloLane ((int) DrumLane::closedHat);
+    juce::AudioBuffer<float> hatOnly (2, 4096);
+    engine.render (hatOnly, midi, nullptr, true);
+    const auto hatStartPeak = bufferPeak (hatOnly);
+
+    if (fullStartPeak < 0.0001f || hatStartPeak > 0.000001f)
+    {
+        juce::Logger::writeToLog ("  solo audio filter failed fullStartPeak="
+                                  + juce::String (fullStartPeak)
+                                  + " hatStartPeak="
+                                  + juce::String (hatStartPeak));
+        return false;
+    }
+
+    std::bitset<DrumEngine::laneCount> soloMask;
+    soloMask.set ((size_t) DrumLane::kick);
+    soloMask.set ((size_t) DrumLane::clap);
+    engine.setSoloMask (soloMask);
+
+    const auto dir = juce::File ("/private/tmp/AutoDrumsStress");
+    dir.createDirectory();
+    const auto midiFile = dir.getChildFile ("Solo_Kick_Clap.mid");
+    if (! engine.exportMidiPattern (midiFile))
+        return false;
+
+    juce::FileInputStream midiIn (midiFile);
+    juce::MidiFile exportedMidi;
+    if (! midiIn.openedOk() || ! exportedMidi.readFrom (midiIn))
+        return false;
+
+    int noteOns = 0;
+    for (int t = 0; t < exportedMidi.getNumTracks(); ++t)
+    {
+        const auto* track = exportedMidi.getTrack (t);
+        if (track == nullptr)
+            continue;
+
+        for (int i = 0; i < track->getNumEvents(); ++i)
+            if (track->getEventPointer (i)->message.isNoteOn())
+                ++noteOns;
+    }
+
+    if (noteOns != 6)
+    {
+        juce::Logger::writeToLog ("  solo midi filter failed noteOns=" + juce::String (noteOns));
+        return false;
     }
 
     return true;
@@ -172,6 +238,16 @@ int main()
     else
     {
         juce::Logger::writeToLog ("PASS stopped playhead movement");
+    }
+
+    if (! soloFilteringWorks())
+    {
+        juce::Logger::writeToLog ("FAIL solo filtering");
+        ++failures;
+    }
+    else
+    {
+        juce::Logger::writeToLog ("PASS solo filtering");
     }
 
     for (auto style : styles)

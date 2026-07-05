@@ -83,10 +83,26 @@ public:
     void setSoloLane (int lane)
     {
         const juce::ScopedLock lock (engineLock);
-        soloLane = lane;
-        engine.setSoloLane (lane);
+        soloMask.reset();
+        if (lane >= 0 && lane < DrumEngine::laneCount)
+            soloMask.set ((size_t) lane);
+
+        engine.setSoloMask (soloMask);
     }
-    int getSoloLane() const { return soloLane; }
+    void toggleSoloLane (int lane)
+    {
+        const juce::ScopedLock lock (engineLock);
+        if (lane >= 0 && lane < DrumEngine::laneCount)
+            soloMask.flip ((size_t) lane);
+
+        engine.setSoloMask (soloMask);
+    }
+    bool isLaneSoloed (int lane) const
+    {
+        return lane >= 0 && lane < DrumEngine::laneCount && soloMask.test ((size_t) lane);
+    }
+    bool hasSoloedLanes() const { return soloMask.any(); }
+    juce::String getSoloLabel() const;
     void setLanePitch (DrumLane lane, float semitones)
     {
         const juce::ScopedLock lock (engineLock);
@@ -161,7 +177,7 @@ private:
     mutable juce::CriticalSection engineLock;
     bool defaultsLoaded = false;
     uint32_t randomSeed = 1;
-    int soloLane = -1;
+    std::bitset<DrumEngine::laneCount> soloMask;
     std::atomic<double> lastKnownBpm { 130.0 };
 
     void loadDefaultSamples();
