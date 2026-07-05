@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD_DIR="${AUTODRUMS_BUILD_DIR:-$ROOT_DIR/build-universal2/AutoDrums_artefacts}"
+BUILD_DIR="${AUTODRUMS_BUILD_DIR:-$ROOT_DIR/build-customer-mac/AutoDrums_artefacts}"
 DIST_DIR="$ROOT_DIR/build/dist"
 mkdir -p "$DIST_DIR"
 

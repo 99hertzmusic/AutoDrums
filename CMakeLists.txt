@@ -73,6 +73,13 @@ target_compile_definitions(AutoDrums
         JUCE_VST3_CAN_REPLACE_VST2=0
 )
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(AutoDrums PRIVATE
+        -Wno-implicit-int-conversion-on-negation
+        -Wno-switch-enum
+    )
+endif()
+
 target_link_libraries(AutoDrums
     PRIVATE
         AutoDrumsAssets
@@ -80,7 +87,6 @@ target_link_libraries(AutoDrums
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
-        juce::juce_recommended_warning_flags
 )
 
 juce_add_console_app(AutoDrumsStressTest
@@ -101,10 +107,16 @@ target_compile_definitions(AutoDrumsStressTest
         JUCE_USE_CURL=0
 )
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(AutoDrumsStressTest PRIVATE
+        -Wno-implicit-int-conversion-on-negation
+        -Wno-switch-enum
+    )
+endif()
+
 target_link_libraries(AutoDrumsStressTest
     PRIVATE
         juce::juce_audio_utils
     PUBLIC
         juce::juce_recommended_config_flags
-        juce::juce_recommended_warning_flags
 )

@@ -34,6 +34,11 @@ int firstSoloLane (const std::bitset<DrumEngine::laneCount>& mask)
     return -1;
 }
 
+juce::String safeLaneFileName (DrumLane lane)
+{
+    return laneDisplayName (lane).retainCharacters ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+}
+
 bool loadFactorySampleForLane (DrumEngine& engine, DrumLane lane)
 {
     struct FactorySample
@@ -160,6 +165,33 @@ bool AutoDrumsAudioProcessor::exportTemplatePackage (const juce::File& file)
 
     file.deleteFile();
     return package.writeTo (file);
+}
+
+juce::StringArray AutoDrumsAudioProcessor::exportAudioStems (const juce::File& directory)
+{
+    const juce::ScopedLock lock (engineLock);
+    juce::StringArray files;
+
+    if (! directory.createDirectory())
+        return files;
+
+    for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
+    {
+        const auto drumLane = (DrumLane) lane;
+        if (! engine.laneHasActiveSteps (drumLane))
+            continue;
+
+        std::bitset<DrumEngine::laneCount> mask;
+        mask.set ((size_t) lane);
+
+        const auto file = directory.getChildFile ("AutoDrums "
+                                                  + juce::String (lane + 1).paddedLeft ('0', 2)
+                                                  + " " + safeLaneFileName (drumLane) + ".wav");
+        if (engine.exportAudioLoopForSoloMask (file, lastKnownBpm.load(), mask) && file.existsAsFile())
+            files.add (file.getFullPathName());
+    }
+
+    return files;
 }
 
 void AutoDrumsAudioProcessor::randomizeMovementPattern()

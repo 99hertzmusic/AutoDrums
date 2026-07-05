@@ -81,6 +81,15 @@ public:
     float getLaneAttackMs (DrumLane lane) const { return laneAttackMs[(size_t) lane]; }
     float getLaneDecayMs (DrumLane lane) const { return laneDecayMs[(size_t) lane]; }
     float getLaneReleaseMs (DrumLane lane) const { return laneReleaseMs[(size_t) lane]; }
+    bool laneHasActiveSteps (DrumLane lane) const
+    {
+        const auto lengthSteps = patternBars * stepsPerBar;
+        for (int step = 0; step < lengthSteps; ++step)
+            if (pattern[(size_t) lane][(size_t) step].active)
+                return true;
+
+        return false;
+    }
     void setSoloLane (int lane)
     {
         soloMask.reset();
@@ -414,6 +423,15 @@ public:
 
         restoreState();
 
+        return ok;
+    }
+
+    bool exportAudioLoopForSoloMask (const juce::File& file, double bpm, const std::bitset<laneCount>& mask)
+    {
+        const auto oldSoloMask = soloMask;
+        soloMask = mask;
+        const auto ok = exportAudioLoop (file, bpm);
+        soloMask = oldSoloMask;
         return ok;
     }
 
@@ -820,6 +838,10 @@ private:
             return 0.0f;
 
         float env = 1.0f;
+        const auto declickSamples = juce::jmax (1, (int) std::round (sr * 0.001));
+        if (sample < declickSamples)
+            env *= (float) sample / (float) declickSamples;
+
         const auto fadeStart = juce::jmax (0, keepSamples - fadeSamples);
         if (sample >= fadeStart)
             env *= juce::jlimit (0.0f, 1.0f, (float) (keepSamples - sample) / (float) fadeSamples);

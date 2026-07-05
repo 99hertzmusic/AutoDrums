@@ -27,19 +27,19 @@ private:
     public:
         explicit ExportButton (const juce::String& name) : juce::TextButton (name) {}
 
-        std::function<juce::File()> createExportFile;
+        std::function<juce::StringArray()> createExportFiles;
 
         void mouseDrag (const juce::MouseEvent& event) override
         {
             juce::TextButton::mouseDrag (event);
 
-            if (dragStarted || event.getDistanceFromDragStart() < 7 || createExportFile == nullptr)
+            if (dragStarted || event.getDistanceFromDragStart() < 7 || createExportFiles == nullptr)
                 return;
 
             dragStarted = true;
-            const auto file = createExportFile();
-            if (file.existsAsFile())
-                juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
+            const auto files = createExportFiles();
+            if (! files.isEmpty())
+                juce::DragAndDropContainer::performExternalDragDropOfFiles (files, false, this);
         }
 
         void mouseUp (const juce::MouseEvent& event) override
@@ -115,6 +115,7 @@ private:
     juce::TextButton savePackageButton { "SAVE" };
     ExportButton exportMidiButton { "MIDI" };
     ExportButton exportAudioButton { "AUDIO" };
+    ExportButton exportStemsButton { "STEMS" };
     juce::Viewport sequencerViewport;
     SequencerContent sequencerContent;
     std::array<std::array<juce::TextButton, DrumEngine::maxSteps>, DrumEngine::laneCount> stepButtons;
@@ -147,8 +148,10 @@ private:
     void syncSampleControlsFromLane();
     juce::File createMidiExportFile();
     juce::File createAudioExportFile();
+    juce::StringArray createAudioStemExportFiles();
     void exportMidiToDesktop();
     void exportAudioToDesktop();
+    void exportStemsToDesktop();
     void refreshStepButtons();
     void refreshLaneButtons();
     void refreshSequencerLayout();

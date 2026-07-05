@@ -67,6 +67,14 @@ public:
         const juce::ScopedLock lock (engineLock);
         return engine.exportAudioLoop (file, lastKnownBpm.load());
     }
+    bool exportAudioStem (DrumLane lane, const juce::File& file)
+    {
+        const juce::ScopedLock lock (engineLock);
+        std::bitset<DrumEngine::laneCount> mask;
+        mask.set ((size_t) lane);
+        return engine.exportAudioLoopForSoloMask (file, lastKnownBpm.load(), mask);
+    }
+    juce::StringArray exportAudioStems (const juce::File& directory);
     SequencerStep getStep (DrumLane lane, int step) const
     {
         const juce::ScopedLock lock (engineLock);

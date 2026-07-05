@@ -153,11 +153,23 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
 
     addAndMakeVisible (exportMidiButton);
     exportMidiButton.onClick = [this] { exportMidiToDesktop(); };
-    exportMidiButton.createExportFile = [this] { return createMidiExportFile(); };
+    exportMidiButton.createExportFiles = [this]
+    {
+        const auto file = createMidiExportFile();
+        return file.existsAsFile() ? juce::StringArray { file.getFullPathName() } : juce::StringArray {};
+    };
 
     addAndMakeVisible (exportAudioButton);
     exportAudioButton.onClick = [this] { exportAudioToDesktop(); };
-    exportAudioButton.createExportFile = [this] { return createAudioExportFile(); };
+    exportAudioButton.createExportFiles = [this]
+    {
+        const auto file = createAudioExportFile();
+        return file.existsAsFile() ? juce::StringArray { file.getFullPathName() } : juce::StringArray {};
+    };
+
+    addAndMakeVisible (exportStemsButton);
+    exportStemsButton.onClick = [this] { exportStemsToDesktop(); };
+    exportStemsButton.createExportFiles = [this] { return createAudioStemExportFiles(); };
 
     syncSampleControlsFromLane();
     refreshSequencerLayout();
@@ -276,7 +288,7 @@ void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
 
 void AutoDrumsAudioProcessorEditor::resized()
 {
-    auto actions = juce::Rectangle<int> (getWidth() - 850, 56, 800, 32);
+    auto actions = juce::Rectangle<int> (getWidth() - 930, 56, 880, 32);
     generatorButton.setBounds (actions.removeFromLeft (82));
     actions.removeFromLeft (10);
     barsBox.setBounds (actions.removeFromLeft (86));
@@ -294,6 +306,8 @@ void AutoDrumsAudioProcessorEditor::resized()
     exportMidiButton.setBounds (actions.removeFromLeft (76));
     actions.removeFromLeft (10);
     exportAudioButton.setBounds (actions.removeFromLeft (86));
+    actions.removeFromLeft (10);
+    exportStemsButton.setBounds (actions.removeFromLeft (86));
 
     auto macros = juce::Rectangle<int> (36, 132, 390, 58);
     const auto macroW = macros.getWidth() / 3;
@@ -522,6 +536,14 @@ juce::File AutoDrumsAudioProcessorEditor::createAudioExportFile()
     return audioProcessor.exportAudioLoop (file) ? file : juce::File();
 }
 
+juce::StringArray AutoDrumsAudioProcessorEditor::createAudioStemExportFiles()
+{
+    const auto stamp = juce::Time::getCurrentTime().formatted ("%H%M%S");
+    const auto dir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                        .getChildFile ("AutoDrums Stems " + stamp);
+    return audioProcessor.exportAudioStems (dir);
+}
+
 void AutoDrumsAudioProcessorEditor::exportMidiToDesktop()
 {
     createMidiExportFile();
@@ -530,6 +552,11 @@ void AutoDrumsAudioProcessorEditor::exportMidiToDesktop()
 void AutoDrumsAudioProcessorEditor::exportAudioToDesktop()
 {
     createAudioExportFile();
+}
+
+void AutoDrumsAudioProcessorEditor::exportStemsToDesktop()
+{
+    createAudioStemExportFiles();
 }
 
 void AutoDrumsAudioProcessorEditor::refreshStepButtons()
