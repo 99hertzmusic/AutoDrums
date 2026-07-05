@@ -1,0 +1,354 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "BinaryData.h"
+
+namespace
+{
+bool loadFactorySampleForLane (DrumEngine& engine, DrumLane lane)
+{
+    struct FactorySample
+    {
+        DrumLane lane;
+        const void* data;
+        size_t size;
+        const char* name;
+    };
+
+    const FactorySample defaults[] {
+        { DrumLane::kick, BinaryData::kick_909_a_wav, BinaryData::kick_909_a_wavSize, "Kick - 909 - A" },
+        { DrumLane::clap, BinaryData::clap_909_f_wav, BinaryData::clap_909_f_wavSize, "Clap - 909 - F" },
+        { DrumLane::snare, BinaryData::snare_garagey_ds_wav, BinaryData::snare_garagey_ds_wavSize, "Snare - Garagey - D#" },
+        { DrumLane::openHat, BinaryData::open_hat_909_a_wav, BinaryData::open_hat_909_a_wavSize, "Open Hat - 909 - A" },
+        { DrumLane::closedHat, BinaryData::closed_hat_crispy_808_b_wav, BinaryData::closed_hat_crispy_808_b_wavSize, "Closed Hat - Crispy 808 - B" },
+        { DrumLane::crash, BinaryData::crash_909_long_b_wav, BinaryData::crash_909_long_b_wavSize, "Crash - 909 Long - B" },
+        { DrumLane::percussion, BinaryData::perc_baker_bongo_c_wav, BinaryData::perc_baker_bongo_c_wavSize, "Perc - Baker Bongo - C" }
+    };
+
+    for (const auto& item : defaults)
+        if (item.lane == lane)
+            return engine.loadSampleFromMemory (item.lane, item.data, item.size, item.name);
+
+    return false;
+}
+}
+
+AutoDrumsAudioProcessor::AutoDrumsAudioProcessor()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "PARAMETERS", createParameterLayout())
+{
+    engine.setDefaultPattern();
+    loadDefaultSamples();
+}
+
+void AutoDrumsAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    const juce::ScopedLock lock (engineLock);
+    engine.prepare (sampleRate, samplesPerBlock);
+}
+
+void AutoDrumsAudioProcessor::releaseResources()
+{
+    const juce::ScopedLock lock (engineLock);
+    engine.reset();
+}
+
+juce::AudioProcessorEditor* AutoDrumsAudioProcessor::createEditor()
+{
+    return new AutoDrumsAudioProcessorEditor (*this);
+}
+
+bool AutoDrumsAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto& out = layouts.getMainOutputChannelSet();
+    return out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo();
+}
+
+void AutoDrumsAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const juce::ScopedLock lock (engineLock);
+
+    const auto enabled = apvts.getRawParameterValue ("generator")->load() > 0.5f;
+    engine.setStyle (GrooveStyle::house);
+    setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
+    engine.setDensity (apvts.getRawParameterValue ("density")->load());
+    engine.setVariation (apvts.getRawParameterValue ("variation")->load());
+    engine.setSoloLane (soloLane);
+
+    const auto position = getPlayHead() != nullptr ? getPlayHead()->getPosition() : std::optional<juce::AudioPlayHead::PositionInfo>();
+    if (position.hasValue() && position->getBpm().hasValue())
+        lastKnownBpm.store (*position->getBpm());
+
+    engine.setFallbackBpm (lastKnownBpm.load());
+    engine.render (buffer, midi, position.hasValue() ? &*position : nullptr, enabled);
+
+    buffer.applyGain (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()));
+}
+
+bool AutoDrumsAudioProcessor::loadSample (DrumLane lane, const juce::File& file)
+{
+    const juce::ScopedLock lock (engineLock);
+    return engine.loadSample (lane, file);
+}
+
+bool AutoDrumsAudioProcessor::importTemplatePackage (const juce::File& file)
+{
+    std::unique_ptr<juce::XmlElement> xml (juce::XmlDocument::parse (file));
+    if (xml == nullptr)
+        return false;
+
+    juce::XmlElement* stateXml = xml.get();
+    if (xml->hasTagName ("AutoDrumsPackage") || xml->hasTagName ("AutoDrumsTemplate"))
+    {
+        if (auto* child = xml->getChildByName (apvts.state.getType()))
+            stateXml = child;
+    }
+
+    if (! stateXml->hasTagName (apvts.state.getType()))
+        return false;
+
+    juce::MemoryBlock block;
+    copyXmlToBinary (*stateXml, block);
+    setStateInformation (block.getData(), (int) block.getSize());
+    return true;
+}
+
+bool AutoDrumsAudioProcessor::exportTemplatePackage (const juce::File& file)
+{
+    juce::MemoryBlock block;
+    getStateInformation (block);
+
+    std::unique_ptr<juce::XmlElement> stateXml (getXmlFromBinary (block.getData(), (int) block.getSize()));
+    if (stateXml == nullptr)
+        return false;
+
+    juce::XmlElement package ("AutoDrumsPackage");
+    package.setAttribute ("formatVersion", 1);
+    package.setAttribute ("product", "AutoDrums");
+    package.setAttribute ("maker", "99Hertz");
+    package.addChildElement (stateXml.release());
+
+    file.deleteFile();
+    return package.writeTo (file);
+}
+
+void AutoDrumsAudioProcessor::randomizeMovementPattern()
+{
+    const juce::ScopedLock lock (engineLock);
+    randomSeed = randomSeed * 1664525u + 1013904223u;
+    engine.setStyle (GrooveStyle::house);
+    setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
+    engine.setDensity (apvts.getRawParameterValue ("density")->load());
+    engine.setVariation (apvts.getRawParameterValue ("variation")->load());
+    engine.randomizeMovement (randomSeed);
+}
+
+void AutoDrumsAudioProcessor::applyCurrentStylePattern()
+{
+    const juce::ScopedLock lock (engineLock);
+    setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
+    engine.applyStylePattern (GrooveStyle::house);
+}
+
+void AutoDrumsAudioProcessor::setPatternBarsFromChoice (int choiceIndex)
+{
+    static constexpr int barsByChoice[] { 1, 2, 4, 8 };
+    engine.setPatternBars (barsByChoice[juce::jlimit (0, 3, choiceIndex)]);
+}
+
+void AutoDrumsAudioProcessor::loadDefaultSamples()
+{
+    const juce::ScopedLock lock (engineLock);
+    for (auto lane = 0; lane < DrumEngine::laneCount; ++lane)
+        loadFactorySampleForLane (engine, (DrumLane) lane);
+
+    defaultsLoaded = true;
+}
+
+void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    const juce::ScopedLock lock (engineLock);
+    auto state = apvts.copyState();
+    std::unique_ptr<juce::XmlElement> xml (state.createXml());
+
+    auto* samples = xml->createNewChildElement ("samples");
+    auto* pattern = xml->createNewChildElement ("pattern");
+    xml->setAttribute ("autoDrumsStateVersion", 5);
+
+    for (auto lane = 0; lane < DrumEngine::laneCount; ++lane)
+    {
+        const auto drumLane = (DrumLane) lane;
+        samples->setAttribute (laneId (drumLane), engine.getSamplePath (drumLane));
+
+        juce::String bits;
+        juce::String velocities;
+        for (auto step = 0; step < DrumEngine::maxSteps; ++step)
+        {
+            const auto s = engine.getStep (drumLane, step);
+            bits << (s.active ? "1" : "0");
+            velocities << juce::String (s.velocity, 3);
+            if (step != DrumEngine::maxSteps - 1)
+                velocities << ",";
+        }
+
+        auto* laneXml = pattern->createNewChildElement ("lane");
+        laneXml->setAttribute ("id", laneId (drumLane));
+        laneXml->setAttribute ("steps", bits);
+        laneXml->setAttribute ("velocities", velocities);
+        laneXml->setAttribute ("pitch", engine.getLanePitchSemitones (drumLane));
+        laneXml->setAttribute ("level", engine.getLaneLevelDb (drumLane));
+        laneXml->setAttribute ("swing", engine.getLaneSwing (drumLane));
+        laneXml->setAttribute ("attack", engine.getLaneAttackMs (drumLane));
+        laneXml->setAttribute ("decay", engine.getLaneDecayMs (drumLane));
+        laneXml->setAttribute ("release", engine.getLaneReleaseMs (drumLane));
+    }
+
+    xml->setAttribute ("soloLane", soloLane);
+
+    copyXmlToBinary (*xml, destData);
+}
+
+void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    const juce::ScopedLock lock (engineLock);
+    std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
+    if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
+    {
+        apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        const auto stateVersion = xml->getIntAttribute ("autoDrumsStateVersion", 0);
+        const auto shouldMigrateLengthDefault = stateVersion < 5;
+        const auto bongoPercPath = juce::String ("factory:Perc - Baker Bongo - C");
+        soloLane = xml->getIntAttribute ("soloLane", -1);
+        engine.setSoloLane (soloLane);
+
+        if (auto* samples = xml->getChildByName ("samples"))
+        {
+            for (auto lane = 0; lane < DrumEngine::laneCount; ++lane)
+            {
+                const auto drumLane = (DrumLane) lane;
+                auto path = samples->getStringAttribute (laneId (drumLane));
+                if (stateVersion < 5
+                    && drumLane == DrumLane::percussion
+                    && (path.isEmpty() || path.containsIgnoreCase ("Tamborine")))
+                {
+                    path = bongoPercPath;
+                }
+
+                if (path.startsWith ("factory:"))
+                    loadFactorySampleForLane (engine, drumLane);
+                else if (path.isNotEmpty())
+                    engine.loadSample (drumLane, juce::File (path));
+            }
+        }
+
+        bool allLoadedLengthsAtMinimum = true;
+
+        if (auto* pattern = xml->getChildByName ("pattern"))
+        {
+            for (auto* laneXml : pattern->getChildIterator())
+            {
+                const auto id = laneXml->getStringAttribute ("id");
+                auto lane = DrumLane::kick;
+                bool known = true;
+
+                if (id == laneId (DrumLane::kick)) lane = DrumLane::kick;
+                else if (id == laneId (DrumLane::clap)) lane = DrumLane::clap;
+                else if (id == laneId (DrumLane::snare)) lane = DrumLane::snare;
+                else if (id == laneId (DrumLane::openHat)) lane = DrumLane::openHat;
+                else if (id == laneId (DrumLane::closedHat)) lane = DrumLane::closedHat;
+                else if (id == laneId (DrumLane::crash)) lane = DrumLane::crash;
+                else if (id == laneId (DrumLane::percussion)) lane = DrumLane::percussion;
+                else if (id == laneId (DrumLane::extra1)) lane = DrumLane::extra1;
+                else if (id == laneId (DrumLane::extra2)) lane = DrumLane::extra2;
+                else if (id == laneId (DrumLane::extra3)) lane = DrumLane::extra3;
+                else if (id == laneId (DrumLane::extra4)) lane = DrumLane::extra4;
+                else known = false;
+
+                if (! known)
+                    continue;
+
+                const auto bits = laneXml->getStringAttribute ("steps");
+                juce::StringArray velocities;
+                velocities.addTokens (laneXml->getStringAttribute ("velocities"), ",", "");
+
+                for (auto step = 0; step < DrumEngine::maxSteps; ++step)
+                {
+                    const auto active = step < bits.length() && bits[(int) step] == '1';
+                    const auto velocity = step < velocities.size() ? (float) velocities[step].getDoubleValue() : 0.75f;
+                    engine.setStep (lane, step, active, velocity);
+                }
+
+                engine.setLanePitchSemitones (lane, (float) laneXml->getDoubleAttribute ("pitch", 0.0));
+                engine.setLaneLevelDb (lane, (float) laneXml->getDoubleAttribute ("level", 0.0));
+                engine.setLaneSwing (lane, (float) laneXml->getDoubleAttribute ("swing", 0.18));
+                engine.setLaneAttackMs (lane, (float) laneXml->getDoubleAttribute ("attack", 0.0));
+                auto decay = (float) laneXml->getDoubleAttribute ("decay", 100.0);
+                if (shouldMigrateLengthDefault && decay <= 5.0f)
+                    decay = 100.0f;
+
+                if (decay > 5.0f)
+                    allLoadedLengthsAtMinimum = false;
+
+                engine.setLaneDecayMs (lane, decay);
+                engine.setLaneReleaseMs (lane, (float) laneXml->getDoubleAttribute ("release", 12.0));
+            }
+
+            if (allLoadedLengthsAtMinimum)
+            {
+                for (auto lane = 0; lane < DrumEngine::laneCount; ++lane)
+                    engine.setLaneDecayMs ((DrumLane) lane, 100.0f);
+            }
+        }
+    }
+}
+
+const char* AutoDrumsAudioProcessor::laneId (DrumLane lane)
+{
+    switch (lane)
+    {
+        case DrumLane::kick:         return "kick";
+        case DrumLane::clap:         return "clap";
+        case DrumLane::snare:        return "snare";
+        case DrumLane::openHat:      return "open_hat";
+        case DrumLane::closedHat:    return "closed_hat";
+        case DrumLane::crash:        return "crash";
+        case DrumLane::percussion:   return "percussion";
+        case DrumLane::extra1:       return "extra_1";
+        case DrumLane::extra2:       return "extra_2";
+        case DrumLane::extra3:       return "extra_3";
+        case DrumLane::extra4:       return "extra_4";
+        case DrumLane::count:        break;
+    }
+
+    return "kick";
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout AutoDrumsAudioProcessor::createParameterLayout()
+{
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "generator", 1 }, "Generator", true));
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "bars", 1 }, "Bars", juce::StringArray { "1", "2", "4", "8" }, 0));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "swing", 1 }, "Swing", juce::NormalisableRange<float> (0.0f, 0.65f, 0.01f), 0.18f));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "density", 1 }, "Density", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.72f));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "variation", 1 }, "Variation", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.25f));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "output", 1 }, "Output", juce::NormalisableRange<float> (-24.0f, 6.0f, 0.1f), -6.0f));
+
+    return { params.begin(), params.end() };
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new AutoDrumsAudioProcessor();
+}

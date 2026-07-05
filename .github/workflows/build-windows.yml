@@ -1,0 +1,54 @@
+name: Build Windows VST3
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  build-windows-vst3:
+    runs-on: windows-2022
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-windows
+          -G "Visual Studio 17 2022"
+          -A x64
+          -DAUTODRUMS_BUILD_STANDALONE=OFF
+
+      - name: Build VST3
+        run: cmake --build build-windows --config Release --target AutoDrums_VST3
+
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          $vst3 = "build-windows/AutoDrums_artefacts/Release/VST3/AutoDrums.vst3"
+          if (-not (Test-Path $vst3)) {
+            throw "Windows VST3 artifact was not found at $vst3"
+          }
+
+          $dist = "build-windows/dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          $stage = "$dist/nsis-stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Recurse -Force $vst3 "$stage/AutoDrums.vst3"
+          Copy-Item "scripts/installer.nsi" "$stage/installer.nsi"
+
+          cd $stage
+          makensis /DOUTFILE="../AutoDrums-windows-setup.exe" installer.nsi
+          cd $env:GITHUB_WORKSPACE
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoDrums-windows-setup
+          path: build-windows/dist/AutoDrums-windows-setup.exe
