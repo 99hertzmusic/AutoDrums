@@ -24,6 +24,16 @@ jobs:
           -A x64
           -DAUTODRUMS_BUILD_STANDALONE=OFF
 
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
+      - name: Build stress test
+        run: cmake --build build-windows --config Release --target AutoDrumsStressTest
+
+      - name: Run stress test
+        run: build-windows/AutoDrumsStressTest_artefacts/Release/AutoDrumsStressTest.exe
+
       - name: Build VST3
         run: cmake --build build-windows --config Release --target AutoDrums_VST3
 
