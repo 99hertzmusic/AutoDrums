@@ -57,23 +57,9 @@ public:
     bool loadSample (DrumLane lane, const juce::File& file);
     bool importTemplatePackage (const juce::File& file);
     bool exportTemplatePackage (const juce::File& file);
-    bool exportMidiPattern (const juce::File& file) const
-    {
-        const juce::ScopedLock lock (engineLock);
-        return engine.exportMidiPattern (file);
-    }
-    bool exportAudioLoop (const juce::File& file)
-    {
-        const juce::ScopedLock lock (engineLock);
-        return engine.exportAudioLoop (file, lastKnownBpm.load());
-    }
-    bool exportAudioStem (DrumLane lane, const juce::File& file)
-    {
-        const juce::ScopedLock lock (engineLock);
-        std::bitset<DrumEngine::laneCount> mask;
-        mask.set ((size_t) lane);
-        return engine.exportAudioLoopForSoloMask (file, lastKnownBpm.load(), mask);
-    }
+    bool exportMidiPattern (const juce::File& file);
+    bool exportAudioLoop (const juce::File& file);
+    bool exportAudioStem (DrumLane lane, const juce::File& file);
     juce::StringArray exportAudioStems (const juce::File& directory);
     SequencerStep getStep (DrumLane lane, int step) const
     {
@@ -189,6 +175,7 @@ private:
     std::atomic<double> lastKnownBpm { 130.0 };
 
     void loadDefaultSamples();
+    void syncEngineSettingsForRenderLocked();
     static const char* laneId (DrumLane lane);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoDrumsAudioProcessor)

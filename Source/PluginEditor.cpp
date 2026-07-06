@@ -22,6 +22,12 @@ namespace Pal
     static const juce::Colour ink      { 0xffD8E2F0 };
     static const juce::Colour muted    { 0xff7A8FA8 };
 }
+
+juce::String uniqueExportStamp()
+{
+    const auto now = juce::Time::getCurrentTime();
+    return now.formatted ("%Y%m%d-%H%M%S") + "-" + juce::String (now.toMilliseconds());
+}
 }
 
 AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProcessor& p)
@@ -598,28 +604,26 @@ void AutoDrumsAudioProcessorEditor::syncSampleControlsFromLane()
 
 juce::File AutoDrumsAudioProcessorEditor::createMidiExportFile()
 {
-    const auto stamp = juce::Time::getCurrentTime().formatted ("%H%M%S");
     const auto file = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
-                        .getChildFile ("AutoDrums " + audioProcessor.getSoloLabel() + " Pattern " + stamp + ".mid");
+                        .getChildFile ("AutoDrums " + audioProcessor.getSoloLabel() + " Pattern "
+                                       + uniqueExportStamp() + ".mid");
     return audioProcessor.exportMidiPattern (file) ? file : juce::File();
 }
 
 juce::File AutoDrumsAudioProcessorEditor::createAudioExportFile()
 {
-    const auto stamp = juce::Time::getCurrentTime().formatted ("%H%M%S");
     const auto file = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
-                        .getChildFile ("AutoDrums " + audioProcessor.getSoloLabel() + " Loop " + stamp + ".wav");
+                        .getChildFile ("AutoDrums " + audioProcessor.getSoloLabel() + " Loop "
+                                       + uniqueExportStamp() + ".wav");
     return audioProcessor.exportAudioLoop (file) ? file : juce::File();
 }
 
 juce::StringArray AutoDrumsAudioProcessorEditor::createAudioStemExportFiles()
 {
-    const auto now = juce::Time::getCurrentTime();
-    const auto stamp = now.formatted ("%Y%m%d-%H%M%S") + "-" + juce::String (now.toMilliseconds());
     const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
                         .getChildFile ("AutoDrums")
                         .getChildFile ("StemExports")
-                        .getChildFile (stamp);
+                        .getChildFile (uniqueExportStamp());
     return audioProcessor.exportAudioStems (dir);
 }
 

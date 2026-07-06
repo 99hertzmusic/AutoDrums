@@ -104,11 +104,7 @@ void AutoDrumsAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     const juce::ScopedLock lock (engineLock);
 
     const auto enabled = apvts.getRawParameterValue ("generator")->load() > 0.5f;
-    engine.setStyle (GrooveStyle::house);
-    setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
-    engine.setDensity (apvts.getRawParameterValue ("density")->load());
-    engine.setVariation (apvts.getRawParameterValue ("variation")->load());
-    engine.setSoloMask (soloMask);
+    syncEngineSettingsForRenderLocked();
 
     const auto position = getPlayHead() != nullptr ? getPlayHead()->getPosition() : std::optional<juce::AudioPlayHead::PositionInfo>();
     if (position.hasValue() && position->getBpm().hasValue())
@@ -167,9 +163,35 @@ bool AutoDrumsAudioProcessor::exportTemplatePackage (const juce::File& file)
     return package.writeTo (file);
 }
 
+bool AutoDrumsAudioProcessor::exportMidiPattern (const juce::File& file)
+{
+    const juce::ScopedLock lock (engineLock);
+    syncEngineSettingsForRenderLocked();
+    return engine.exportMidiPattern (file);
+}
+
+bool AutoDrumsAudioProcessor::exportAudioLoop (const juce::File& file)
+{
+    const juce::ScopedLock lock (engineLock);
+    syncEngineSettingsForRenderLocked();
+    return engine.exportAudioLoop (file, lastKnownBpm.load());
+}
+
+bool AutoDrumsAudioProcessor::exportAudioStem (DrumLane lane, const juce::File& file)
+{
+    const juce::ScopedLock lock (engineLock);
+    syncEngineSettingsForRenderLocked();
+
+    std::bitset<DrumEngine::laneCount> mask;
+    mask.set ((size_t) lane);
+    return engine.exportAudioLoopForSoloMask (file, lastKnownBpm.load(), mask);
+}
+
 juce::StringArray AutoDrumsAudioProcessor::exportAudioStems (const juce::File& directory)
 {
     const juce::ScopedLock lock (engineLock);
+    syncEngineSettingsForRenderLocked();
+
     juce::StringArray files;
 
     if (! directory.createDirectory())
@@ -216,6 +238,15 @@ void AutoDrumsAudioProcessor::setPatternBarsFromChoice (int choiceIndex)
 {
     static constexpr int barsByChoice[] { 1, 2, 4, 8 };
     engine.setPatternBars (barsByChoice[juce::jlimit (0, 3, choiceIndex)]);
+}
+
+void AutoDrumsAudioProcessor::syncEngineSettingsForRenderLocked()
+{
+    engine.setStyle (GrooveStyle::house);
+    setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
+    engine.setDensity (apvts.getRawParameterValue ("density")->load());
+    engine.setVariation (apvts.getRawParameterValue ("variation")->load());
+    engine.setSoloMask (soloMask);
 }
 
 juce::String AutoDrumsAudioProcessor::getSoloLabel() const
