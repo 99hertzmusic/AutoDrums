@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${AUTODRUMS_BUILD_DIR:-$ROOT_DIR/build-customer-mac/AutoDrums_artefacts}"
 DIST_DIR="$ROOT_DIR/build/dist"
+export COPYFILE_DISABLE=1
+export COPY_EXTENDED_ATTRIBUTES_DISABLE=1
 mkdir -p "$DIST_DIR"
 
 TIMESTAMP=$(date -u +"%Y%m%dT%H%M%SZ")
@@ -47,7 +49,7 @@ for index in $(seq 0 $((COMPONENT_COUNT - 1))); do
     || /usr/libexec/PlistBuddy -c "Add :$index:BundleIsRelocatable bool false" "$COMPONENT_PLIST"
 done
 
-COPYFILE_DISABLE=1 pkgbuild --root "$PAYLOAD_ROOT" \
+pkgbuild --root "$PAYLOAD_ROOT" \
   --component-plist "$COMPONENT_PLIST" \
   --identifier "com.99hertz.autodrums.pkg" \
   --version "$VERSION" \

@@ -297,28 +297,28 @@ void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
 
 void AutoDrumsAudioProcessorEditor::resized()
 {
-    auto actions = juce::Rectangle<int> (getWidth() - 1030, 56, 980, 32);
-    generatorButton.setBounds (actions.removeFromLeft (82));
-    actions.removeFromLeft (10);
-    barsBox.setBounds (actions.removeFromLeft (86));
-    actions.removeFromLeft (10);
-    randomButton.setBounds (actions.removeFromLeft (94));
-    actions.removeFromLeft (10);
+    auto actions = juce::Rectangle<int> (360, 56, getWidth() - 410, 32);
+    generatorButton.setBounds (actions.removeFromLeft (70));
+    actions.removeFromLeft (8);
+    barsBox.setBounds (actions.removeFromLeft (80));
+    actions.removeFromLeft (8);
+    randomButton.setBounds (actions.removeFromLeft (84));
+    actions.removeFromLeft (8);
     addButton.setBounds (actions.removeFromLeft (40));
-    actions.removeFromLeft (10);
-    libraryButton.setBounds (actions.removeFromLeft (88));
-    actions.removeFromLeft (10);
-    importButton.setBounds (actions.removeFromLeft (82));
-    actions.removeFromLeft (10);
+    actions.removeFromLeft (8);
+    libraryButton.setBounds (actions.removeFromLeft (74));
+    actions.removeFromLeft (8);
+    importButton.setBounds (actions.removeFromLeft (74));
+    actions.removeFromLeft (8);
 #if JucePlugin_Build_Standalone
-    savePackageButton.setBounds (actions.removeFromLeft (70));
-    actions.removeFromLeft (10);
+    savePackageButton.setBounds (actions.removeFromLeft (64));
+    actions.removeFromLeft (8);
 #endif
-    exportMidiButton.setBounds (actions.removeFromLeft (76));
-    actions.removeFromLeft (10);
-    exportAudioButton.setBounds (actions.removeFromLeft (86));
-    actions.removeFromLeft (10);
-    exportStemsButton.setBounds (actions.removeFromLeft (86));
+    exportMidiButton.setBounds (actions.removeFromLeft (68));
+    actions.removeFromLeft (8);
+    exportAudioButton.setBounds (actions.removeFromLeft (76));
+    actions.removeFromLeft (8);
+    exportStemsButton.setBounds (actions.removeFromLeft (76));
 
     auto macros = juce::Rectangle<int> (36, 132, 390, 58);
     const auto macroW = macros.getWidth() / 3;
