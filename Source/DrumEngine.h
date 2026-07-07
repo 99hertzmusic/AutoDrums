@@ -163,6 +163,11 @@ public:
 
     bool loadSampleFromMemory (DrumLane lane, const void* data, size_t size, const juce::String& assetName)
     {
+        return loadSampleFromMemory (lane, data, size, assetName, "factory:" + assetName);
+    }
+
+    bool loadSampleFromMemory (DrumLane lane, const void* data, size_t size, const juce::String& assetName, const juce::String& pathLabel)
+    {
         readerFormats.registerBasicFormats();
 
         std::unique_ptr<juce::AudioFormatReader> reader (
@@ -176,7 +181,7 @@ public:
         reader->read (&slot.buffer, 0, (int) reader->lengthInSamples, 0, true, true);
         slot.sourceRate = reader->sampleRate;
         slot.name = assetName;
-        slot.path = "factory:" + assetName;
+        slot.path = pathLabel;
         slot.key = detectKeyFromName (assetName);
         if (slot.key.isEmpty())
             slot.key = detectKey (juce::File (assetName), slot.buffer, slot.sourceRate);
@@ -251,6 +256,29 @@ public:
     juce::String getSamplePath (DrumLane lane) const
     {
         return sampleSlots[(size_t) lane].path;
+    }
+
+    bool writeSampleAsWav (DrumLane lane, juce::MemoryBlock& destination) const
+    {
+        const auto& slot = sampleSlots[(size_t) lane];
+        if (slot.buffer.getNumSamples() <= 0 || slot.buffer.getNumChannels() <= 0)
+            return false;
+
+        juce::WavAudioFormat wav;
+        auto stream = std::make_unique<juce::MemoryOutputStream> (destination, false);
+        auto writer = std::unique_ptr<juce::AudioFormatWriter> (
+            wav.createWriterFor (stream.get(),
+                                 slot.sourceRate > 0.0 ? slot.sourceRate : 44100.0,
+                                 (unsigned int) slot.buffer.getNumChannels(),
+                                 24,
+                                 {},
+                                 0));
+
+        if (writer == nullptr)
+            return false;
+
+        stream.release();
+        return writer->writeFromAudioSampleBuffer (slot.buffer, 0, slot.buffer.getNumSamples());
     }
 
     std::vector<float> getWaveformPeaks (DrumLane lane, int bins) const

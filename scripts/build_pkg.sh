@@ -35,7 +35,7 @@ fi
 xattr -cr "$PAYLOAD_ROOT"
 find "$PAYLOAD_ROOT" -name '._*' -delete
 
-VERSION="0.1.0"
+VERSION="1.0.2"
 PARSED_VERSION=$(sed -nE 's/.*project\([^)]*VERSION[[:space:]]+([0-9.]+).*/\1/p' "$ROOT_DIR/CMakeLists.txt" | head -n 1)
 if [ -n "$PARSED_VERSION" ]; then
   VERSION="$PARSED_VERSION"

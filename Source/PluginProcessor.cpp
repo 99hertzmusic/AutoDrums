@@ -154,7 +154,7 @@ bool AutoDrumsAudioProcessor::exportTemplatePackage (const juce::File& file)
         return false;
 
     juce::XmlElement package ("AutoDrumsPackage");
-    package.setAttribute ("formatVersion", 1);
+    package.setAttribute ("formatVersion", 2);
     package.setAttribute ("product", "AutoDrums");
     package.setAttribute ("maker", "99Hertz");
     package.addChildElement (stateXml.release());
@@ -277,14 +277,52 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     auto state = apvts.copyState();
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
 
+    for (const auto* tag : { "samples", "pattern", "embeddedSamples" })
+        while (auto* child = xml->getChildByName (tag))
+            xml->removeChildElement (child, true);
+
     auto* samples = xml->createNewChildElement ("samples");
+    juce::XmlElement* embeddedSamples = nullptr;
     auto* pattern = xml->createNewChildElement ("pattern");
-    xml->setAttribute ("autoDrumsStateVersion", 5);
+    xml->setAttribute ("autoDrumsStateVersion", 6);
 
     for (auto lane = 0; lane < DrumEngine::laneCount; ++lane)
     {
         const auto drumLane = (DrumLane) lane;
-        samples->setAttribute (laneId (drumLane), engine.getSamplePath (drumLane));
+        const auto samplePath = engine.getSamplePath (drumLane);
+
+        if (samplePath.isNotEmpty() && ! samplePath.startsWith ("factory:"))
+        {
+            juce::MemoryBlock sampleData;
+            if (engine.writeSampleAsWav (drumLane, sampleData) && sampleData.getSize() > 0)
+            {
+                const auto id = juce::String (laneId (drumLane));
+                if (embeddedSamples == nullptr)
+                    embeddedSamples = xml->createNewChildElement ("embeddedSamples");
+
+                auto safeName = engine.getSampleName (drumLane);
+                if (safeName.isEmpty())
+                    safeName = laneDisplayName (drumLane);
+
+                auto* sampleXml = embeddedSamples->createNewChildElement ("sample");
+                sampleXml->setAttribute ("id", id);
+                sampleXml->setAttribute ("lane", id);
+                sampleXml->setAttribute ("name", safeName);
+                sampleXml->setAttribute ("fileName", safeName.retainCharacters ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_ ").trim() + ".wav");
+                sampleXml->setAttribute ("encoding", "base64");
+                sampleXml->addTextElement (sampleData.toBase64Encoding());
+
+                samples->setAttribute (laneId (drumLane), "embedded:" + id);
+            }
+            else
+            {
+                samples->setAttribute (laneId (drumLane), samplePath);
+            }
+        }
+        else
+        {
+            samples->setAttribute (laneId (drumLane), samplePath);
+        }
 
         juce::String bits;
         juce::String velocities;
@@ -325,10 +363,51 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
     if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
     {
-        apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        auto parameterXml = std::make_unique<juce::XmlElement> (*xml);
+        for (const auto* tag : { "samples", "pattern", "embeddedSamples" })
+            while (auto* child = parameterXml->getChildByName (tag))
+                parameterXml->removeChildElement (child, true);
+
+        apvts.replaceState (juce::ValueTree::fromXml (*parameterXml));
         const auto stateVersion = xml->getIntAttribute ("autoDrumsStateVersion", 0);
         const auto shouldMigrateLengthDefault = stateVersion < 5;
         const auto bongoPercPath = juce::String ("factory:Perc - Baker Bongo - C");
+        auto* embeddedSamples = xml->getChildByName ("embeddedSamples");
+
+        auto loadEmbeddedSample = [this, embeddedSamples] (DrumLane drumLane, const juce::String& path)
+        {
+            if (embeddedSamples == nullptr)
+                return false;
+
+            const auto requestedId = path.fromFirstOccurrenceOf ("embedded:", false, false);
+            for (auto* sampleXml : embeddedSamples->getChildIterator())
+            {
+                if (! sampleXml->hasTagName ("sample"))
+                    continue;
+
+                const auto id = sampleXml->getStringAttribute ("id");
+                const auto lane = sampleXml->getStringAttribute ("lane");
+                if (id != requestedId && lane != requestedId)
+                    continue;
+
+                const auto encoded = sampleXml->getAllSubText()
+                                            .removeCharacters (" \t\r\n");
+                juce::MemoryBlock sampleData;
+                sampleData.fromBase64Encoding (encoded);
+                if (sampleData.getSize() == 0)
+                    return false;
+
+                auto name = sampleXml->getStringAttribute ("name");
+                if (name.isEmpty())
+                    name = sampleXml->getStringAttribute ("fileName").upToLastOccurrenceOf (".", false, false);
+                if (name.isEmpty())
+                    name = laneDisplayName (drumLane);
+
+                return engine.loadSampleFromMemory (drumLane, sampleData.getData(), sampleData.getSize(), name, "embedded:" + requestedId);
+            }
+
+            return false;
+        };
 
         soloMask.reset();
         const auto soloBits = xml->getStringAttribute ("soloMask");
@@ -361,6 +440,8 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
 
                 if (path.startsWith ("factory:"))
                     loadFactorySampleForLane (engine, drumLane);
+                else if (path.startsWith ("embedded:"))
+                    loadEmbeddedSample (drumLane, path);
                 else if (path.isNotEmpty())
                     engine.loadSample (drumLane, juce::File (path));
             }

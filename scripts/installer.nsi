@@ -1,6 +1,7 @@
 !include "MUI2.nsh"
 
 Name "AutoDrums"
+!define PRODUCT_VERSION "1.0.2"
 !ifdef OUTFILE
   OutFile "${OUTFILE}"
 !else
@@ -32,6 +33,8 @@ Section "AutoDrums VST3" SecMain
     "UninstallString" '"$INSTDIR\AutoDrums-uninstall.exe"'
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoDrums" \
     "Publisher" "99Hertz"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoDrums" \
+    "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoDrums" \
     "DisplayIcon" "$INSTDIR\AutoDrums.vst3\Contents\x86_64-win\AutoDrums.vst3"
 SectionEnd

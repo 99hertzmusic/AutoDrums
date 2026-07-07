@@ -192,6 +192,43 @@ bool loopEndDoesNotPreTriggerWrappedKick()
     return true;
 }
 
+bool embeddedSampleRoundTripWorks()
+{
+    juce::AudioBuffer<float> source (1, 1024);
+    for (int i = 0; i < source.getNumSamples(); ++i)
+        source.setSample (0, i, std::sin ((float) i * 0.08f) * std::exp ((float) -i / 420.0f));
+
+    juce::MemoryBlock sourceWav;
+    {
+        juce::WavAudioFormat wav;
+        auto stream = std::make_unique<juce::MemoryOutputStream> (sourceWav, false);
+        auto writer = std::unique_ptr<juce::AudioFormatWriter> (
+            wav.createWriterFor (stream.get(), 44100.0, 1, 24, {}, 0));
+        if (writer == nullptr)
+            return false;
+
+        stream.release();
+        if (! writer->writeFromAudioSampleBuffer (source, 0, source.getNumSamples()))
+            return false;
+    }
+
+    DrumEngine engine;
+    if (! engine.loadSampleFromMemory (DrumLane::kick, sourceWav.getData(), sourceWav.getSize(), "Embedded Test A", "embedded:kick"))
+        return false;
+
+    juce::MemoryBlock exportedWav;
+    if (! engine.writeSampleAsWav (DrumLane::kick, exportedWav) || exportedWav.getSize() < 256)
+        return false;
+
+    DrumEngine restored;
+    if (! restored.loadSampleFromMemory (DrumLane::kick, exportedWav.getData(), exportedWav.getSize(), "Embedded Test A", "embedded:kick"))
+        return false;
+
+    return restored.hasSample (DrumLane::kick)
+        && restored.getSamplePath (DrumLane::kick) == "embedded:kick"
+        && restored.getSampleName (DrumLane::kick) == "Embedded Test A";
+}
+
 bool runCase (GrooveStyle style, int bars, uint32_t seed)
 {
     DrumEngine engine;
@@ -308,6 +345,16 @@ int main()
     else
     {
         juce::Logger::writeToLog ("PASS loop-end pre-trigger guard");
+    }
+
+    if (! embeddedSampleRoundTripWorks())
+    {
+        juce::Logger::writeToLog ("FAIL embedded sample round-trip");
+        ++failures;
+    }
+    else
+    {
+        juce::Logger::writeToLog ("PASS embedded sample round-trip");
     }
 
     for (auto style : styles)

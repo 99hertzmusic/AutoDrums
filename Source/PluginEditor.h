@@ -97,6 +97,115 @@ private:
         int visibleLanes = 7;
     };
 
+    class LibraryBrowser final : public juce::Component
+    {
+    public:
+        LibraryBrowser()
+        {
+            closeButton.setButtonText ("X");
+            importButton.setButtonText ("IMPORT .AUTODRUMS");
+            factoryButton.setButtonText ("Factory House Kit");
+
+            addAndMakeVisible (closeButton);
+            addAndMakeVisible (importButton);
+            addAndMakeVisible (factoryButton);
+
+            closeButton.onClick = [this] { if (onClose) onClose(); };
+            importButton.onClick = [this] { if (onImport) onImport(); };
+            factoryButton.onClick = [this] { if (onFactory) onFactory(); };
+        }
+
+        void setPresetFiles (const juce::Array<juce::File>& files)
+        {
+            presetFiles = files;
+            presetButtons.clear();
+
+            for (int i = 0; i < presetFiles.size(); ++i)
+            {
+                auto* button = new juce::TextButton (presetFiles.getReference (i).getFileNameWithoutExtension());
+                const auto index = i;
+                button->onClick = [this, index]
+                {
+                    if (onPreset)
+                        onPreset (presetFiles.getReference (index));
+                };
+
+                presetButtons.add (button);
+                addAndMakeVisible (button);
+            }
+
+            resized();
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto bounds = getLocalBounds().toFloat().reduced (1.0f);
+            g.setColour (juce::Colour (0xf2161b2a));
+            g.fillRoundedRectangle (bounds, 8.0f);
+            g.setColour (juce::Colour (0xff00c8ff).withAlpha (0.58f));
+            g.drawRoundedRectangle (bounds, 8.0f, 1.5f);
+
+            g.setColour (juce::Colour (0xffeef4ff));
+            g.setFont (juce::FontOptions (24.0f, juce::Font::bold));
+            g.drawText ("Library", 22, 18, getWidth() - 80, 30, juce::Justification::centredLeft);
+
+            g.setColour (juce::Colour (0xff8fa4bd));
+            g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            g.drawText ("Kits, grooves, samples and packaged templates", 24, 52, getWidth() - 48, 22, juce::Justification::centredLeft);
+
+            if (presetButtons.isEmpty())
+            {
+                g.setColour (juce::Colour (0xff8fa4bd).withAlpha (0.72f));
+                g.setFont (juce::FontOptions (14.0f));
+                g.drawText ("No installed library presets yet. Import a .autodrums file or save packs into Documents/99Hertz/AutoDrums/Library.",
+                            getLocalBounds().reduced (34).withTrimmedTop (142).withHeight (58),
+                            juce::Justification::centred);
+            }
+        }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced (22);
+            auto top = area.removeFromTop (40);
+            closeButton.setBounds (top.removeFromRight (34));
+
+            area.removeFromTop (42);
+            factoryButton.setBounds (area.removeFromTop (36));
+            area.removeFromTop (10);
+
+            const auto rowH = 34;
+            const auto maxRows = juce::jmax (0, (area.getHeight() - 54) / (rowH + 7));
+            for (int i = 0; i < presetButtons.size(); ++i)
+            {
+                if (i < maxRows)
+                {
+                    presetButtons[i]->setVisible (true);
+                    presetButtons[i]->setBounds (area.removeFromTop (rowH));
+                    area.removeFromTop (7);
+                }
+                else
+                {
+                    presetButtons[i]->setVisible (false);
+                }
+            }
+
+            importButton.setBounds (getLocalBounds().reduced (22).removeFromBottom (36));
+        }
+
+        std::function<void()> onClose;
+        std::function<void()> onFactory;
+        std::function<void()> onImport;
+        std::function<void(const juce::File&)> onPreset;
+
+    private:
+        juce::TextButton closeButton;
+        juce::TextButton factoryButton;
+        juce::TextButton importButton;
+        juce::OwnedArray<juce::TextButton> presetButtons;
+        juce::Array<juce::File> presetFiles;
+    };
+
     AutoDrumsAudioProcessor& audioProcessor;
 
     juce::ToggleButton generatorButton { "Run" };
@@ -134,6 +243,7 @@ private:
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Array<juce::File> libraryFiles;
+    LibraryBrowser libraryBrowser;
     Retro909LookAndFeel retro909LookAndFeel;
     DrumLane selectedLane = DrumLane::kick;
     int visibleLaneCount = 7;

@@ -152,6 +152,28 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     addAndMakeVisible (libraryButton);
     libraryButton.onClick = [this] { openLibraryMenu(); };
 
+    addAndMakeVisible (libraryBrowser);
+    libraryBrowser.setVisible (false);
+    libraryBrowser.onClose = [this] { libraryBrowser.setVisible (false); };
+    libraryBrowser.onFactory = [this]
+    {
+        audioProcessor.applyCurrentStylePattern();
+        refreshAfterTemplateLoad();
+        libraryBrowser.setVisible (false);
+    };
+    libraryBrowser.onImport = [this]
+    {
+        libraryBrowser.setVisible (false);
+        openImportChooser();
+    };
+    libraryBrowser.onPreset = [this] (const juce::File& file)
+    {
+        if (audioProcessor.importTemplatePackage (file))
+            refreshAfterTemplateLoad();
+
+        libraryBrowser.setVisible (false);
+    };
+
     addAndMakeVisible (importButton);
     importButton.onClick = [this] { openImportChooser(); };
 
@@ -320,6 +342,10 @@ void AutoDrumsAudioProcessorEditor::resized()
     actions.removeFromLeft (8);
     exportStemsButton.setBounds (actions.removeFromLeft (76));
 
+    const auto browserW = juce::jmin (560, getWidth() - 80);
+    const auto browserH = juce::jmin (500, getHeight() - 110);
+    libraryBrowser.setBounds ((getWidth() - browserW) / 2, (getHeight() - browserH) / 2, browserW, browserH);
+
     auto macros = juce::Rectangle<int> (36, 132, 390, 58);
     const auto macroW = macros.getWidth() / 3;
     densitySlider.setBounds (macros.removeFromLeft (macroW).reduced (10, 0));
@@ -461,11 +487,6 @@ void AutoDrumsAudioProcessorEditor::openLibraryMenu()
 {
     libraryFiles.clear();
 
-    juce::PopupMenu menu;
-    menu.addItem (1, "Factory House");
-    menu.addSeparator();
-
-    int itemId = 100;
     for (const auto& dir : libraryDirectories())
     {
         dir.createDirectory();
@@ -474,38 +495,12 @@ void AutoDrumsAudioProcessorEditor::openLibraryMenu()
         dir.findChildFiles (found, juce::File::findFiles, true, "*.autodrums");
 
         for (const auto& file : found)
-        {
             libraryFiles.add (file);
-            menu.addItem (itemId++, file.getFileNameWithoutExtension());
-        }
     }
 
-    if (! libraryFiles.isEmpty())
-        menu.addSeparator();
-
-    menu.addItem (2, "Import Template...");
-
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (libraryButton),
-                        [this] (int result)
-                        {
-                            if (result == 1)
-                            {
-                                audioProcessor.applyCurrentStylePattern();
-                                refreshAfterTemplateLoad();
-                                return;
-                            }
-
-                            if (result == 2)
-                            {
-                                openImportChooser();
-                                return;
-                            }
-
-                            const auto fileIndex = result - 100;
-                            if (fileIndex >= 0 && fileIndex < libraryFiles.size())
-                                if (audioProcessor.importTemplatePackage (libraryFiles.getReference (fileIndex)))
-                                    refreshAfterTemplateLoad();
-                        });
+    libraryBrowser.setPresetFiles (libraryFiles);
+    libraryBrowser.setVisible (true);
+    libraryBrowser.toFront (false);
 }
 
 void AutoDrumsAudioProcessorEditor::openImportChooser()
@@ -525,22 +520,31 @@ void AutoDrumsAudioProcessorEditor::openImportChooser()
 
 void AutoDrumsAudioProcessorEditor::openSavePackageChooser()
 {
+    auto libraryDir = libraryDirectories().getFirst();
+    libraryDir.createDirectory();
+
     chooser = std::make_unique<juce::FileChooser> ("Save AutoDrums template",
-                                                   juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                                                   libraryDir
                                                        .getChildFile ("AutoDrums Template.autodrums"),
                                                    "*.autodrums");
 
     chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                           [this] (const juce::FileChooser& fc)
                           {
-                              auto file = fc.getResult();
-                              if (file == juce::File())
+                              auto chosenFile = fc.getResult();
+                              if (chosenFile == juce::File())
                                   return;
 
-                              if (file.getFileExtension().isEmpty())
-                                  file = file.withFileExtension (".autodrums");
+                              auto libraryDir = libraryDirectories().getFirst();
+                              libraryDir.createDirectory();
 
-                              audioProcessor.exportTemplatePackage (file);
+                              auto fileName = chosenFile.getFileName();
+                              if (juce::File (fileName).getFileExtension().isEmpty())
+                                  fileName += ".autodrums";
+
+                              const auto libraryFile = libraryDir.getChildFile (fileName);
+                              if (audioProcessor.exportTemplatePackage (libraryFile))
+                                  openLibraryMenu();
                           });
 }
 
@@ -556,11 +560,11 @@ void AutoDrumsAudioProcessorEditor::refreshAfterTemplateLoad()
 juce::Array<juce::File> AutoDrumsAudioProcessorEditor::libraryDirectories()
 {
     juce::Array<juce::File> dirs;
-    dirs.add (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+    dirs.add (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
                     .getChildFile ("99Hertz")
                     .getChildFile ("AutoDrums")
                     .getChildFile ("Library"));
-    dirs.add (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+    dirs.add (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                     .getChildFile ("99Hertz")
                     .getChildFile ("AutoDrums")
                     .getChildFile ("Library"));
@@ -581,8 +585,8 @@ juce::String AutoDrumsAudioProcessorEditor::laneName (DrumLane lane) const
         case DrumLane::snare:      return "Snare";
         case DrumLane::openHat:    return "Open Hat";
         case DrumLane::closedHat:  return "Closed Hat";
-        case DrumLane::crash:      return "+ Crash";
-        case DrumLane::percussion: return "+ Perc";
+        case DrumLane::crash:      return "Crash";
+        case DrumLane::percussion: return "Perc";
         case DrumLane::extra1:     return "+ Extra 1";
         case DrumLane::extra2:     return "+ Extra 2";
         case DrumLane::extra3:     return "+ Extra 3";
