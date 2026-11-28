@@ -612,14 +612,16 @@ std::vector<std::pair<int, float>> DrumLibrary::similarTo (const Snapshot& s, co
     return out;
 }
 
+// SHUFFLE KIT "character" features (namespace scope: MSVC won't use a lambda-captured local constexpr as a template argument)
+static constexpr int ch[] = { fCentroid, fFlatness, fDecay, fHigh, fMfcc0 };
+static constexpr int nch = 5;
+
 std::vector<int> DrumLibrary::shuffleKit (const Snapshot& s, const std::vector<KitLane>& lanes, bool unlocked, juce::Random& rng) const
 {
     // A kit "suits" when its sounds have the same character relative to their own kind: a bright, short, noisy kick
     // goes with a bright, short, noisy snare. Character = brightness, noisiness, decay, top end and the first timbre
     // band, each as a z-score inside its own category. Sounds from the same pack as a sound already in the kit count
     // as closer still. Each lane then picks at random from its few closest matches, so every press gives a new kit.
-    constexpr int ch[] = { fCentroid, fFlatness, fDecay, fHigh, fMfcc0 };
-    constexpr int nch = 5;
     std::vector<int> result (lanes.size(), -1);
     std::array<std::array<float, nch>, numCats> mu {}, sd {};
     std::array<bool, numCats> haveStats {};
@@ -631,7 +633,7 @@ std::vector<int> DrumLibrary::shuffleKit (const Snapshot& s, const std::vector<K
         for (int i : s.byCat[(size_t) c]) { auto& f = s.entries[(size_t) i].feat; if (! f.valid) continue; ++cnt; for (int k = 0; k < nch; ++k) m[k] += f.v[(size_t) ch[k]]; }
         for (int k = 0; k < nch; ++k) m[k] /= juce::jmax (1, cnt);
         for (int i : s.byCat[(size_t) c]) { auto& f = s.entries[(size_t) i].feat; if (! f.valid) continue; for (int k = 0; k < nch; ++k) { const double d = f.v[(size_t) ch[k]] - m[k]; v[k] += d * d; } }
-        for (int k = 0; k < nch; ++k) { mu[(size_t) c][(size_t) k] = (float) m[k]; sd[(size_t) c][(size_t) k] = (float) juce::jmax (1.0e-3, std::sqrt (v[k] / juce::jmax (1, cnt))); }
+        for (int k = 0; k < nch; ++k) { mu[(size_t) c][(size_t) k] = (float) m[k]; sd[(size_t) c][(size_t) k] = (float) juce::jmax (1.0e-3, std::sqrt ((double) v[k] / (double) juce::jmax (1, cnt))); }
     };
     auto character = [&] (int i)
     {

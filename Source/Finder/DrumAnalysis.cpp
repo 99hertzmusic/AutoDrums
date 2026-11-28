@@ -78,7 +78,7 @@ Features analyse (const float* x, int n, double sr, double fullSeconds)
         const int a = k * hop, b = juce::jmin (n, a + 2 * hop);
         double s = 0.0;
         for (int i = a; i < b; ++i) s += (double) x[i] * x[i];
-        env[(size_t) k] = (float) std::sqrt (s / juce::jmax (1, b - a)) * norm;
+        env[(size_t) k] = (float) std::sqrt (s / (double) juce::jmax (1, b - a)) * norm;
         if (env[(size_t) k] > maxEnv) { maxEnv = env[(size_t) k]; kp = k; }
     }
     int k0 = 0;
@@ -145,7 +145,7 @@ Features analyse (const float* x, int n, double sr, double fullSeconds)
     }
     // MFCC-style: 24 mel bands 40 Hz .. 16 kHz -> log -> DCT c1..c8
     {
-        constexpr int M = 24;
+        static constexpr int M = 24;
         const float mLo = melOf (40.0f), mHi = melOf ((float) juce::jmin (16000.0, sr * 0.5));
         double E[M] {};
         for (int m = 0; m < M; ++m)
@@ -472,7 +472,7 @@ void trainModel (Model& m, const std::vector<std::pair<int, Features>>& data)
     for (int i = 0; i < numFeat; ++i)
     {
         m.globalMean[i] = (float) gm[i];
-        m.globalSd[i] = (float) juce::jmax (1.0e-3, std::sqrt (gs[i] / (double) data.size()));
+        m.globalSd[i] = (float) juce::jmax (1.0e-3, std::sqrt ((double) gs[i] / (double) data.size()));
     }
     double cm[numAudioCats][numFeat] {}, cs[numAudioCats][numFeat] {};
     for (auto& [c, f] : data)
@@ -491,7 +491,7 @@ void trainModel (Model& m, const std::vector<std::pair<int, Features>>& data)
     }
     for (int c = 0; c < numAudioCats; ++c)
         for (int i = 0; i < numFeat; ++i)
-            m.sd[c][i] = m.count[c] > 1 ? (float) juce::jmax (0.2, std::sqrt (cs[c][i] / m.count[c])) : 1.0f;
+            m.sd[c][i] = m.count[c] > 1 ? (float) juce::jmax (0.2, std::sqrt ((double) cs[c][i] / (double) m.count[c])) : 1.0f;
 }
 
 namespace
