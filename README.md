@@ -2,7 +2,7 @@
 
 AutoDrums is a host-synced drum generator + sampler (AU instrument, VST3, standalone) built with JUCE 8, in the 99Hertz family look (accent: signal green `#5CE65C`, no other 99Hertz plugin uses it).
 
-- **Styles** (`Source/Styles.cpp`): House, Speed Garage, UK Garage 2-Step, Tech House, Deep / Minimal, Breaks, Jungle Rollers, Jungle Choppy Break, Jungle Steppers, Hard House, Afro House, Disco / R&B. Each style is a per-step weight map per lane (the Mutable Instruments Grids idea) plus a fill map. DENSITY is the threshold, AMOUNT the seeded chaos, VARIATION how often a bar re-rolls. FILLS can be off, every 4, every 8 or auto (bar 4 small, bar 8 big, crash on the next bar 1). Swing is per lane: hats, shaker, rim and perc swing; kick, clap and snare stay straight.
+- **Styles** (`Source/Styles.cpp`): House, Speed Garage, UK Garage 2-Step, Tech House, Deep / Minimal, Breaks, Jungle Rollers, Jungle Choppy Break, Jungle Steppers, Hard House, Afro House, Disco / R&B, Jungle Rollers Classic (the winning video's exact bar), UK Garage 4x4. Each style is a per-step weight map per lane (the Mutable Instruments Grids idea) plus a fill map. DENSITY is the threshold, AMOUNT the seeded chaos, VARIATION how often a bar re-rolls. FILLS can be off, every 4, every 8 or auto (bar 4 small, bar 8 big, crash on the next bar 1). Swing is per lane: hats, shaker, rim and perc swing; kick, clap and snare stay straight.
 - **RANDOM** (locked lanes and sounds are kept), **MUTATE** (small edits, never the anchors), a per-lane **dice**, **UNDO / REDO**, **HISTORY** (the last 20) and **KEEP** (saved for every session in `favourite_patterns.xml`).
 - **PRESETS**: 36 factory starting points. Each sets a style, density / amount / variation, a seed and optionally a kit: the factory house kit, or the built-in jungle kit made of Sam's own Video Game Jungle Drum Kit one-shots. Some also run a DRUM FINDER kit search. Your own presets go to `Documents/99Hertz/AutoDrums/Presets`.
 - **Lanes**: kick, clap, snare, closed hat, open hat, **rim, shaker, tom (new in 2.0)**, perc, crash and 4 extras. Drop a WAV / AIFF on any lane.
@@ -25,13 +25,13 @@ The whole split lives in `Source/Features.h` (`ad::gate`).
 
 - **Free:** everything AutoDrums 1.0 did, in the new look:
   - your own samples on every 1.0 lane
-  - 5 styles: House, Speed Garage, UK Garage 2-Step, Tech House, Jungle Rollers
+  - 6 styles: House, Speed Garage, UK Garage 2-Step, Tech House, Jungle Rollers, Jungle Rollers Classic
   - RANDOM, MUTATE, the dice, UNDO, HISTORY, KEEP and FILLS
   - 10 factory presets (the first 2 of each free style)
   - MIDI / AUDIO / STEMS drag-out
 - **Upgrade** (a licence key or the 7-day trial):
   - DRUM FINDER: folders, disk scan, browsing, SIMILAR, SHUFFLE KIT, RANDOM SOUNDS
-  - the other 7 styles, every factory preset, your own presets
+  - the other 8 styles, every factory preset, your own presets
   - RIM / SHAKER / TOM and KIT drag-out
 
 When locked, DRUM FINDER still shows, with a try-7-days card.
@@ -42,7 +42,13 @@ AU type `aumu`, subtype `Adrg`, manufacturer `ADrm` and bundle id `com.99hertz.a
 
 ## Learned style rules
 
-`style_rules.json` (statistics from Sam's loop library, see `tools/README_style_rules.md`) is built into the plugin when `tools/style_rules.json` exists at build time. A copy in `~/Library/Application Support/99Hertz/AutoDrums/` overrides it. Both formats load:
+`tools/style_rules.json` (aggregate statistics of 3,143 transcribed loops from Sam's library, no patterns, see `tools/README_style_rules.md`) is built into the plugin. It drives House, Speed Garage, UK Garage 2-Step, UK Garage 4x4, Tech House, Deep / Minimal, Hard House, Breaks and (kick, swing and fills only) Jungle Rollers / Choppy Break:
+
+- kick / clap / snare: per-step probabilities and velocities, with lane presence and one lane owning the 2 + 4 backbeat. Hats / shaker / perc / rim keep the built-in maps, because closed hat vs shaker transcription is only ~60 % right.
+- bar 2 answers and the bar 4 / 8 fill moves (clap / snare on 15-16, drop-outs, late-kick drops, pickup kicks, rolls) at their measured net rates x VARIATION, plus the per-step boosts.
+- per-style swing medians. The swing cap rose from 0.65 to 0.9 so UK Garage 4x4 / Speed Garage reach MPC 64-67 %; 1.x values are unchanged.
+
+Afro, Jungle Steppers, Disco and Jungle Rollers Classic stay built-in. A copy in `~/Library/Application Support/99Hertz/AutoDrums/` overrides it. Both formats load:
 
 - The analysis format: `body.<lane>.prob[16]` becomes the weights (anchors 255), `swing.mpc_percent` the swing, and `fills.templates` the fill maps. `breaks_jungle` feeds Breaks + Jungle Rollers + Choppy Break.
 - A simple format: `{ "styles": { "<style name>": { "swing_pct": 58, "lanes": { "kick": { "body": [16], "fill": [16] } } } } }`
