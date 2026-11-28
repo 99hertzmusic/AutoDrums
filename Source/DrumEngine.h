@@ -98,6 +98,8 @@ public:
     }
     void setSoloMask (const std::bitset<laneCount>& mask) { soloMask = mask; }
     std::bitset<laneCount> getSoloMask() const { return soloMask; }
+    void setMuteMask (const std::bitset<laneCount>& mask) { muteMask = mask; }
+    std::bitset<laneCount> getMuteMask() const { return muteMask; }
 
     void setDefaultPattern()
     {
@@ -524,6 +526,7 @@ private:
     int lastStep = -1;
     int lastAbsoluteStep = unsetStep;
     std::bitset<laneCount> soloMask;
+    std::bitset<laneCount> muteMask;
 
     void clearPattern()
     {
@@ -672,6 +675,9 @@ private:
 
     bool shouldRenderLane (int lane) const
     {
+        if (muteMask.test ((size_t) lane))
+            return false;
+
         return soloMask.none() || soloMask.test ((size_t) lane);
     }
 

@@ -1,6 +1,16 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <vector>
+
+// Implemented by step-sequencer pad buttons so the look-and-feel can render
+// the loaded sample's waveform inside a lit pad instead of a flat LED block.
+class WaveformPadSource
+{
+public:
+    virtual ~WaveformPadSource() = default;
+    virtual const std::vector<float>& getStepWaveformPeaks() const = 0;
+};
 
 class Retro909LookAndFeel final : public juce::LookAndFeel_V4
 {

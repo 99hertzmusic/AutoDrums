@@ -247,6 +247,7 @@ void AutoDrumsAudioProcessor::syncEngineSettingsForRenderLocked()
     engine.setDensity (apvts.getRawParameterValue ("density")->load());
     engine.setVariation (apvts.getRawParameterValue ("variation")->load());
     engine.setSoloMask (soloMask);
+    engine.setMuteMask (muteMask);
 }
 
 juce::String AutoDrumsAudioProcessor::getSoloLabel() const
@@ -348,11 +349,16 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     }
 
     juce::String soloBits;
+    juce::String muteBits;
     for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
+    {
         soloBits << (soloMask.test ((size_t) lane) ? "1" : "0");
+        muteBits << (muteMask.test ((size_t) lane) ? "1" : "0");
+    }
 
     xml->setAttribute ("soloMask", soloBits);
     xml->setAttribute ("soloLane", firstSoloLane (soloMask));
+    xml->setAttribute ("muteMask", muteBits);
 
     copyXmlToBinary (*xml, destData);
 }
@@ -424,6 +430,13 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
         }
 
         engine.setSoloMask (soloMask);
+
+        muteMask.reset();
+        const auto muteBits = xml->getStringAttribute ("muteMask");
+        for (int lane = 0; lane < DrumEngine::laneCount && lane < muteBits.length(); ++lane)
+            muteMask.set ((size_t) lane, muteBits[(int) lane] == '1');
+
+        engine.setMuteMask (muteMask);
 
         if (auto* samples = xml->getChildByName ("samples"))
         {

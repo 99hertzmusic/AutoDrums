@@ -97,6 +97,19 @@ public:
     }
     bool hasSoloedLanes() const { return soloMask.any(); }
     juce::String getSoloLabel() const;
+    void toggleMuteLane (int lane)
+    {
+        const juce::ScopedLock lock (engineLock);
+        if (lane >= 0 && lane < DrumEngine::laneCount)
+            muteMask.flip ((size_t) lane);
+
+        engine.setMuteMask (muteMask);
+    }
+    bool isLaneMuted (int lane) const
+    {
+        return lane >= 0 && lane < DrumEngine::laneCount && muteMask.test ((size_t) lane);
+    }
+    bool hasMutedLanes() const { return muteMask.any(); }
     void setLanePitch (DrumLane lane, float semitones)
     {
         const juce::ScopedLock lock (engineLock);
@@ -172,6 +185,7 @@ private:
     bool defaultsLoaded = false;
     uint32_t randomSeed = 1;
     std::bitset<DrumEngine::laneCount> soloMask;
+    std::bitset<DrumEngine::laneCount> muteMask;
     std::atomic<double> lastKnownBpm { 130.0 };
 
     void loadDefaultSamples();

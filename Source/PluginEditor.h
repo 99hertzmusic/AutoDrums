@@ -52,6 +52,25 @@ private:
         bool dragStarted = false;
     };
 
+    class StepButton final : public juce::TextButton,
+                             public WaveformPadSource
+    {
+    public:
+        void setStepWaveformPeaks (const std::vector<float>& newPeaks)
+        {
+            if (peaks != newPeaks)
+            {
+                peaks = newPeaks;
+                repaint();
+            }
+        }
+
+        const std::vector<float>& getStepWaveformPeaks() const override { return peaks; }
+
+    private:
+        std::vector<float> peaks;
+    };
+
     class SequencerContent final : public juce::Component
     {
     public:
@@ -66,13 +85,14 @@ private:
         {
             constexpr int labelW = 132;
             constexpr int soloW = 28;
+            constexpr int muteW = 28;
             constexpr int gap = 4;
             constexpr int stepW = 48;
             constexpr int top = 22;
             constexpr int rowH = 30;
             constexpr int rowGap = 5;
 
-            const auto gridX = labelW + soloW;
+            const auto gridX = labelW + soloW + muteW;
             const auto gridH = visibleLanes * rowH + juce::jmax (0, visibleLanes - 1) * rowGap;
 
             g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
@@ -217,6 +237,7 @@ private:
 
     std::array<juce::TextButton, DrumEngine::laneCount> laneButtons;
     std::array<juce::TextButton, DrumEngine::laneCount> soloButtons;
+    std::array<juce::TextButton, DrumEngine::laneCount> muteButtons;
     juce::TextButton loadButton { "Load Sample" };
     juce::TextButton randomButton { "Random" };
     juce::TextButton addButton { "+" };
@@ -228,7 +249,7 @@ private:
     ExportButton exportStemsButton { "STEMS" };
     juce::Viewport sequencerViewport;
     SequencerContent sequencerContent;
-    std::array<std::array<juce::TextButton, DrumEngine::maxSteps>, DrumEngine::laneCount> stepButtons;
+    std::array<std::array<StepButton, DrumEngine::maxSteps>, DrumEngine::laneCount> stepButtons;
     juce::Slider samplePitchSlider;
     juce::Slider sampleLevelSlider;
     juce::Slider attackSlider;

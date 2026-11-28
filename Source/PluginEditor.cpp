@@ -4,6 +4,7 @@ namespace
 {
 constexpr int laneLabelWidth = 132;
 constexpr int soloWidth = 28;
+constexpr int muteWidth = 28;
 constexpr int stepGap = 4;
 
 int barsFromChoice (int choice)
@@ -102,15 +103,24 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     {
         auto& laneButton = laneButtons[(size_t) lane];
         auto& soloButton = soloButtons[(size_t) lane];
+        auto& muteButton = muteButtons[(size_t) lane];
         sequencerContent.addAndMakeVisible (laneButton);
         sequencerContent.addAndMakeVisible (soloButton);
+        sequencerContent.addAndMakeVisible (muteButton);
         laneButton.setClickingTogglesState (false);
         soloButton.setClickingTogglesState (false);
+        muteButton.setClickingTogglesState (false);
         laneButton.onClick = [this, lane] { selectLane ((DrumLane) lane); };
         soloButton.setButtonText ("S");
         soloButton.onClick = [this, lane]
         {
             audioProcessor.toggleSoloLane (lane);
+            refreshLaneButtons();
+        };
+        muteButton.setButtonText ("M");
+        muteButton.onClick = [this, lane]
+        {
+            audioProcessor.toggleMuteLane (lane);
             refreshLaneButtons();
         };
 
@@ -464,6 +474,7 @@ void AutoDrumsAudioProcessorEditor::loadFileForSelectedLane (const juce::File& f
     if (audioProcessor.loadSample (selectedLane, file))
     {
         refreshLaneButtons();
+        refreshStepButtons();
         repaint();
     }
 }
@@ -648,10 +659,13 @@ void AutoDrumsAudioProcessorEditor::exportStemsToDesktop()
 
 void AutoDrumsAudioProcessorEditor::refreshStepButtons()
 {
+    constexpr int waveformBins = 10;
     const auto lengthSteps = currentPatternBars() * DrumEngine::stepsPerBar;
 
     for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
     {
+        const auto lanePeaks = audioProcessor.getWaveformPeaks ((DrumLane) lane, waveformBins);
+
         for (int step = 0; step < DrumEngine::maxSteps; ++step)
         {
             const auto s = audioProcessor.getStep ((DrumLane) lane, step);
@@ -661,6 +675,7 @@ void AutoDrumsAudioProcessorEditor::refreshStepButtons()
             button.setAlpha (0.74f + 0.26f * s.velocity);
             button.setColour (juce::TextButton::buttonColourId, Pal::plastic);
             button.setColour (juce::TextButton::textColourOffId, Pal::ink);
+            button.setStepWaveformPeaks (lanePeaks);
         }
     }
 }
@@ -683,6 +698,13 @@ void AutoDrumsAudioProcessorEditor::refreshLaneButtons()
         solo.setColour (juce::TextButton::buttonColourId, Pal::plastic);
         solo.setColour (juce::TextButton::textColourOffId, Pal::ink);
         solo.setColour (juce::TextButton::textColourOnId, Pal::orange);
+
+        auto& mute = muteButtons[(size_t) lane];
+        mute.setVisible (lane < visibleLaneCount);
+        mute.setToggleState (audioProcessor.isLaneMuted (lane), juce::dontSendNotification);
+        mute.setColour (juce::TextButton::buttonColourId, Pal::plastic);
+        mute.setColour (juce::TextButton::textColourOffId, Pal::ink);
+        mute.setColour (juce::TextButton::textColourOnId, Retro909LookAndFeel::ledRed);
     }
 }
 
@@ -693,7 +715,7 @@ void AutoDrumsAudioProcessorEditor::refreshSequencerLayout()
     const auto rowHeight = 30;
     const auto rowGap = 5;
     const auto stepWidth = 48;
-    const auto contentWidth = laneLabelWidth + soloWidth + lengthSteps * stepWidth + (lengthSteps - 1) * stepGap + 12;
+    const auto contentWidth = laneLabelWidth + soloWidth + muteWidth + lengthSteps * stepWidth + (lengthSteps - 1) * stepGap + 12;
     const auto contentHeight = visibleLaneCount * rowHeight + juce::jmax (0, visibleLaneCount - 1) * rowGap + 22;
 
     sequencerContent.setViewState (bars, visibleLaneCount);
@@ -706,6 +728,7 @@ void AutoDrumsAudioProcessorEditor::refreshSequencerLayout()
         const auto visible = lane < visibleLaneCount;
         laneButtons[(size_t) lane].setVisible (visible);
         soloButtons[(size_t) lane].setVisible (visible);
+        muteButtons[(size_t) lane].setVisible (visible);
 
         if (! visible)
         {
@@ -717,6 +740,7 @@ void AutoDrumsAudioProcessorEditor::refreshSequencerLayout()
         auto row = juce::Rectangle<int> (0, y, contentWidth, rowHeight);
         laneButtons[(size_t) lane].setBounds (row.removeFromLeft (laneLabelWidth).reduced (0, 2));
         soloButtons[(size_t) lane].setBounds (row.removeFromLeft (soloWidth).reduced (3, 2));
+        muteButtons[(size_t) lane].setBounds (row.removeFromLeft (muteWidth).reduced (3, 2));
 
         for (int step = 0; step < DrumEngine::maxSteps; ++step)
         {

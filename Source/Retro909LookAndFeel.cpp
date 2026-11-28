@@ -7,6 +7,30 @@ const juce::Colour Retro909LookAndFeel::ledRed       { 0xff00C8FF };
 const juce::Colour Retro909LookAndFeel::plasticGrey  { 0xff1A2232 };
 const juce::Colour Retro909LookAndFeel::panelGrey    { 0xff1C2330 };
 
+namespace
+{
+void drawWaveformPad (juce::Graphics& g, juce::Rectangle<float> pad, const std::vector<float>& peaks, juce::Colour colour)
+{
+    g.setColour (colour.darker (0.5f));
+    g.fillRect (pad);
+
+    const auto barCount = (int) peaks.size();
+    const auto barWidth = pad.getWidth() / (float) juce::jmax (1, barCount);
+    const auto midY = pad.getCentreY();
+
+    g.setColour (colour);
+    for (int i = 0; i < barCount; ++i)
+    {
+        const auto amplitude = juce::jlimit (0.0f, 1.0f, peaks[(size_t) i]);
+        const auto barHeight = juce::jmax (1.0f, amplitude * pad.getHeight());
+        const auto x = pad.getX() + (float) i * barWidth;
+
+        g.fillRect (juce::Rectangle<float> (juce::jmax (1.0f, barWidth - 0.6f), barHeight)
+                        .withCentre ({ x + barWidth * 0.5f, midY }));
+    }
+}
+}
+
 Retro909LookAndFeel::Retro909LookAndFeel()
 {
     setColour (juce::Slider::rotarySliderFillColourId, accentOrange);
@@ -130,8 +154,20 @@ void Retro909LookAndFeel::drawButtonBackground (juce::Graphics& g,
         {
             g.setColour (ledRed.withAlpha (0.22f));
             g.fillRect (pad.expanded (4.0f));
-            g.setColour (ledRed);
-            g.fillRect (pad);
+
+            const auto* waveSource = dynamic_cast<const WaveformPadSource*> (&button);
+            const auto* peaks = waveSource != nullptr ? &waveSource->getStepWaveformPeaks() : nullptr;
+
+            if (peaks != nullptr && ! peaks->empty())
+            {
+                drawWaveformPad (g, pad, *peaks, ledRed);
+            }
+            else
+            {
+                g.setColour (ledRed);
+                g.fillRect (pad);
+            }
+
             g.setColour (juce::Colours::white.withAlpha (0.42f));
             g.fillRect (pad.removeFromTop (juce::jmax (1.0f, pad.getHeight() * 0.22f)));
         }
