@@ -71,6 +71,9 @@ public:
     enum Filter { all = 0, favourites, recentOnly };
     std::vector<int> list (const Snapshot&, int cat, bool unlocked, const juce::String& search, Filter) const;
     std::vector<std::pair<int, float>> similar (const Snapshot&, int idx, int n, bool unlocked) const;
+    // the same search for a sound that isn't in the library (e.g. a built-in sound on a lane)
+    std::vector<std::pair<int, float>> similarTo (const Snapshot&, const Features& f, int cat, int n, bool unlocked,
+                                                  int excludeIdx = -1, juce::int64 excludeSize = -1, const juce::String& excludeName = {}) const;
     struct KitLane { int cat = kick; int current = -1; bool keep = false; };
     std::vector<int> shuffleKit (const Snapshot&, const std::vector<KitLane>&, bool unlocked, juce::Random&) const;
 

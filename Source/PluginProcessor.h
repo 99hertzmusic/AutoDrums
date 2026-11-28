@@ -94,7 +94,8 @@ public:
     bool setStyleIndex (int style);                // false = needs the upgrade
     int currentStyleIndex() const;
     styles::Params patternParams() const;
-    int randomSounds (juce::Random& rng);          // RANDOM SOUNDS (upgrade): any matching sound per lane
+    int randomSounds (juce::Random& rng);
+    df::Features laneFeatures (DrumLane lane) const;   // the lane's sound, analysed like a DRUM FINDER sound          // RANDOM SOUNDS (upgrade): any matching sound per lane
 
     struct PatternSnap
     {

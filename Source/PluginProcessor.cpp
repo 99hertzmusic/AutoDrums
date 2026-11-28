@@ -511,6 +511,17 @@ bool AutoDrumsAudioProcessor::setStyleIndex (int style)
     return true;
 }
 
+df::Features AutoDrumsAudioProcessor::laneFeatures (DrumLane lane) const
+{
+    std::vector<float> mono; double rate = 44100.0;
+    {
+        const juce::ScopedLock lock (engineLock);
+        if (! engine.getSampleMono (lane, mono, rate)) return {};
+    }
+    const int n = (int) std::min (mono.size(), (size_t) (rate * df::maxOneShotSeconds));
+    return df::analyse (mono.data(), n, rate, (double) mono.size() / rate);
+}
+
 int AutoDrumsAudioProcessor::randomSounds (juce::Random& rng)
 {
     if (! ad::gate::randomSounds (unlocked.load()) || ! ad::gate::drumFinder (unlocked.load())) return 0;

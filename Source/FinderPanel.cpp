@@ -215,6 +215,12 @@ void FinderPanel::rebuild()
             rows.push_back (idx); dists.push_back (0.0f);
             for (auto& [i, d] : proc.library->similar (*snap, idx, 20, u)) { rows.push_back (i); dists.push_back (d); }
         }
+        else if (similarTo == proc.getSamplePath (lane))
+        {
+            // the lane's sound isn't in your folders (a built-in sound, or a file from elsewhere): analyse it here
+            for (auto& [i, d] : proc.library->similarTo (*snap, proc.laneFeatures (lane), AutoDrumsAudioProcessor::laneCategory (lane), 20, u))
+            { rows.push_back (i); dists.push_back (d); }
+        }
     }
     else
     {
@@ -242,7 +248,7 @@ void FinderPanel::rebuild()
     favButton.setToggleState (filter == df::DrumLibrary::favourites, juce::dontSendNotification);
     recentButton.setToggleState (filter == df::DrumLibrary::recentOnly, juce::dontSendNotification);
     similarButton.setToggleState (similarTo.isNotEmpty(), juce::dontSendNotification);
-    backButton.setVisible (similarTo.isNotEmpty());
+    if (backButton.isVisible() != similarTo.isNotEmpty()) { backButton.setVisible (similarTo.isNotEmpty()); resized(); }
 
     veil->setVisible (! ad::gate::drumFinder (u));
     if (veil->isVisible()) veil->toFront (false);
@@ -364,7 +370,7 @@ void FinderPanel::paint (juce::Graphics& g)
         const int idx = snap->find (similarTo);
         g.setFont (Fonts::silkSemi (13.0f, 0.12f));
         g.setColour (Pal::accent);
-        g.drawFittedText ("SIMILAR TO  " + (idx >= 0 ? snap->entries[(size_t) idx].name.toUpperCase() : juce::String()),
+        g.drawFittedText ("SIMILAR TO  " + (idx >= 0 ? snap->entries[(size_t) idx].name.toUpperCase() : proc.getLoadedSampleName (lane).toUpperCase()),
                           headerArea.withTrimmedRight (6), juce::Justification::centredLeft, 1, 0.8f);
     }
 
@@ -421,7 +427,7 @@ void FinderPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bo
     g.setColour (Pal::silkLo);
     juce::String info = juce::String (juce::roundToInt (e.seconds * 1000.0f)) + " ms";
     if (e.seconds >= 1.0f) info = juce::String (e.seconds, 1) + " s";
-    if (similarTo.isNotEmpty()) info = (row == 0 ? juce::String ("PICKED") : juce::String (df::catShort (e.cat))) + "  " + info;
+    if (similarTo.isNotEmpty()) info = (e.path == similarTo ? juce::String ("PICKED") : juce::String (df::catShort (e.cat))) + "  " + info;
     g.drawText (info, w - right, 0, right - 8, h, juce::Justification::centredRight);
 }
 

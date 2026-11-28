@@ -361,6 +361,17 @@ public:
         return (float) syntheticLength (lane) * 1000.0f / (float) sr;
     }
 
+    bool getSampleMono (DrumLane lane, std::vector<float>& out, double& rate) const
+    {
+        const auto& b = sampleSlots[(size_t) lane].buf();
+        if (b.getNumSamples() == 0) return false;
+        out.assign ((size_t) b.getNumSamples(), 0.0f);
+        for (int c = 0; c < b.getNumChannels(); ++c)
+            for (int i = 0; i < b.getNumSamples(); ++i) out[(size_t) i] += b.getSample (c, i) / (float) b.getNumChannels();
+        rate = sampleSlots[(size_t) lane].sourceRate;
+        return true;
+    }
+
     bool hasSample (DrumLane lane) const
     {
         return sampleSlots[(size_t) lane].buf().getNumSamples() > 0;

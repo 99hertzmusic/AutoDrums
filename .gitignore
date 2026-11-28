@@ -4,3 +4,4 @@ build*/
 .DS_Store
 house_drum_loop.wav
 speed_garage_drum_loop.wav
+dist/

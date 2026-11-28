@@ -584,17 +584,24 @@ std::vector<int> DrumLibrary::list (const Snapshot& s, int cat, bool unlocked, c
 
 std::vector<std::pair<int, float>> DrumLibrary::similar (const Snapshot& s, int idx, int n, bool unlocked) const
 {
-    std::vector<std::pair<int, float>> out;
-    if (idx < 0 || idx >= (int) s.entries.size() || ! s.entries[(size_t) idx].feat.valid) return out;
+    if (idx < 0 || idx >= (int) s.entries.size() || ! s.entries[(size_t) idx].feat.valid) return {};
     const auto& me = s.entries[(size_t) idx];
+    return similarTo (s, me.feat, me.cat, n, unlocked, idx, me.size, me.name);
+}
+
+std::vector<std::pair<int, float>> DrumLibrary::similarTo (const Snapshot& s, const Features& f, int cat, int n, bool unlocked,
+                                                           int excludeIdx, juce::int64 excludeSize, const juce::String& excludeName) const
+{
+    std::vector<std::pair<int, float>> out;
+    if (! f.valid) return out;
     auto collect = [&] (bool sameCat)
     {
         for (int i = 0; i < (int) s.entries.size(); ++i)
         {
             const auto& e = s.entries[(size_t) i];
-            if (i == idx || ! e.feat.valid || e.cat == loop || (e.cat == me.cat) != sameCat || ! allowed (s, i, unlocked)) continue;
-            if (e.size == me.size && e.name == me.name) continue;   // the same file in another folder
-            out.push_back ({ i, distance (me.feat, e.feat) + (sameCat ? 0.0f : 1.5f) });
+            if (i == excludeIdx || ! e.feat.valid || e.cat == loop || (e.cat == cat) != sameCat || ! allowed (s, i, unlocked)) continue;
+            if (e.size == excludeSize && e.name == excludeName) continue;   // the same file in another folder
+            out.push_back ({ i, distance (f, e.feat) + (sameCat ? 0.0f : 1.5f) });
         }
     };
     collect (true);

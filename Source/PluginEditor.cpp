@@ -767,16 +767,16 @@ void AutoDrumsAudioProcessorEditor::resized()
     outputKnob.setBounds (1130, 26, 66, 76);
 
     auto strip = juce::Rectangle<int> (padX, 122, gridW, 38);
-    randomButton.setBounds (strip.removeFromLeft (96)); strip.removeFromLeft (5);
-    mutateButton.setBounds (strip.removeFromLeft (86)); strip.removeFromLeft (5);
-    undoButton.setBounds (strip.removeFromLeft (64)); strip.removeFromLeft (3);
-    redoButton.setBounds (strip.removeFromLeft (64)); strip.removeFromLeft (5);
-    historyButton.setBounds (strip.removeFromLeft (88)); strip.removeFromLeft (3);
-    keepButton.setBounds (strip.removeFromLeft (64)); strip.removeFromLeft (12);
-    soundsButton.setBounds (strip.removeFromLeft (128));
-    addLaneButton.setBounds (strip.removeFromRight (70));
+    randomButton.setBounds (strip.removeFromLeft (90)); strip.removeFromLeft (5);
+    mutateButton.setBounds (strip.removeFromLeft (80)); strip.removeFromLeft (5);
+    undoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (3);
+    redoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (5);
+    historyButton.setBounds (strip.removeFromLeft (84)); strip.removeFromLeft (3);
+    keepButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (8);
+    soundsButton.setBounds (strip.removeFromLeft (126));
+    addLaneButton.setBounds (strip.removeFromRight (66));
     strip.removeFromRight (5);
-    viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (96));
+    viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (104));
     layoutGrid();
     finder.setBounds (finderX, mainY - 4, W - padX - finderX, mainH + 4);
 
