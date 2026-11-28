@@ -37,33 +37,49 @@ The findings, written up for reading, are in `~/99hertz/research_notes/Drum sequ
   - `share_straight`: share of loops with no measurable swing.
 - `velocity.accent_by_16th_in_beat.<lane>`: mean velocity for the 4 positions inside a beat (on-beat, "e", "and", "a").
 - `velocity.ghost.<lane>`: `rate` = share of hits below 0.45 velocity, `per_bar` = ghosts per bar, `top_steps` = 1-based steps where ghosts sit.
-- `fills.phrase_feature_rates`: how often each kind of change happens in the phrase-end bars compared with a normal body bar:
-  `bar4_of_4` (last bar of 4-bar loops), `bar4_of_8`, `bar8_of_8`, and `control_body_bar`.
-  `control_body_bar` is what the same measurement gives on an ordinary bar. It is the noise floor: real variation plus
-  transcription noise. **The useful number is the gap between a phrase-end rate and the control rate.**
-- `fills.templates[]`: concrete fill moves.
-  - `applies_at`: `phrase_end_4` (bar 4 of a 4-bar pattern, and also bar 8), `bar4_of_8`, or `bar8_of_8`.
-  - `action`: `add` (add hits on `steps` of `lane` with `vel`) or `remove` (clear those steps, e.g. drop the kick on beat 4).
-  - `observed_rate`: how often it was seen in that bar. `body_bar_rate`: how often it was seen in a normal bar.
-  - `prob` = observed - body (the excess caused by phrasing). **Use `prob` for the RANDOM roll.**
-- `call_response`: for 2-bar loops, `bar2_identical_share` and the most common bar-2 vs bar-1 changes (`step` is 0-based).
+- `notes`: tells you where a style borrowed data from a pooled style (`house_family` = tech + deep/minimal + house,
+  `all_4x4` = every 4x4 style). Borrowed blocks also carry `from_style`.
+- **Variation is always measured against bar 1**, the way a producer copies bar 1 and then edits later bars:
+  `bar2` = bar 2 (the response bar), `control_bar3` = bar 3 (an ordinary repeat), `phrase_end_4` = the last bar of a 4-bar loop,
+  `bar4_of_8` / `bar8_of_8` = bars 4 and 8 of an 8-bar loop. The control is the noise floor: natural variation plus transcription noise.
+  **The fill effect = phrase-end rate minus control rate.**
+- `fills.feature_rates.<feature>`: `{control_bar3, bar2, phrase_end_4, bar4_of_8, bar8_of_8, net:{...}}`. A value is `null` when fewer than 20 bars were measured.
+  Features: `clapsnare_added_last_beat`, `clapsnare_on_15_or_16`, `clapsnare_roll`, `clapsnare_roll_long`, `snare_pickup_16`, `kick_removed_beat4`,
+  `kick_removed_2nd_half`, `kick_added_last_beat`, `openhat_added`, `openhat_added_last_beat`, `hat_roll`, `perc_roll`, `gap_last_beat`, `any_change_last_beat`.
+  The feature names count steps 1-16, as musicians do: "15_or_16" means 0-based steps 14 and 15.
+- `fills.step_boost.<where>.<lane>`: `add[16]` and `remove[16]` hold the extra probability, net of control, that a step gains or loses a hit
+  in that bar. `add_vel[16]` is the typical velocity of an added hit. This is the most general way to drive RANDOM fills:
+  for each lane and step, roll `add[s]` (clamp at 0) and roll `remove[s]`.
+- `fills.templates[]`: concrete moves, kept only when seen in 3+ bars from 2+ packs.
+  - `applies_at`: `bar2`, `phrase_end_4`, `bar4_of_8` or `bar8_of_8`.
+  - `action`: `add` (put hits on `steps` of `lane` with `vel`) or `remove` (clear those steps, e.g. drop the kick on beat 4).
+  - `prob` = observed_rate - control_rate. **Use `prob` for the RANDOM roll.**
+  - `fills.bar8_templates` (only on some styles) = bar-4-of-8 and bar-8-of-8 templates borrowed from the pooled style, used when the style has few 8-bar loops.
+- `call_response.changes[]`: bar-2 moves (`steps` 0-based, `prob` net of control). `call_response.step_boost` is the bar-2 step_boost.
 
 ## Suggested RANDOM algorithm
 1. Pick a style. Pick swing uniformly in `swing.random_range_plugin_param`.
 2. For each lane: keep it with probability `presence`. Choose a `motifs` pattern weighted by `share` (or fall back to `body.prob`),
    then flip each non-anchor step with a small probability toward `body.prob` (that is the VARIATION knob).
 3. Velocities: start from `body.vel[step]`, multiply by `accent_by_16th_in_beat`, and add ghosts at `ghost.rate`.
-4. Copy bar 1 to every bar. For 2-bar or longer patterns, apply 0-1 `call_response.changes` on bar 2 (and bar 6), each with its `rate`.
-5. Fills: on bar 4 roll the `phrase_end_4` / `bar4_of_8` templates. On bar 8 roll the `bar8_of_8` templates, or `phrase_end_4` if a style has
-   no 8-bar data. Apply at most 1-2 templates per bar and never two `add` templates on the same lane.
-   Make bar 8 the bigger change: if bar 4 got a fill, give bar 8 one that is at least as big.
+4. Copy bar 1 to every bar. For 2-bar or longer patterns, vary bar 2 (and bar 6) with `call_response` (`prob` each).
+5. Fills: use `feature_rates.*.net` to decide which kind of fill a bar gets, then place it with `step_boost` or a template.
+   On bar 4 use `phrase_end_4` (4-bar patterns) or `bar4_of_8`. On bar 8 use `bar8_of_8`, falling back to `phrase_end_4`.
+   Apply at most 1-2 moves per bar and never two `add` moves on the same lane. Bar 8 should be the bigger change.
+   Scale every probability by the VARIATION knob: 0 = no fills, 0.5 = the measured rates, 1 = about double.
 6. Optional: crash on bar 1 after an 8-bar fill. The `crash` body prob on step 0 shows how common that is.
 
 ## How far to trust it
 - Transcription is done per 16th step by a gradient-boosted classifier on band-onset features. It was trained on labelled
   one-shots mixed into random patterns plus real kits with stems, and tested on 59 Production Hut UKG kits whose separate stems give exact labels.
-- Main hits (louder than -9 dB): kick and clap/snare are found about 85% of the time, and about 87-89% of what the classifier calls a kick or clap is real.
+- Main hits (louder than -9 dB), checked against stems: kick precision 0.92 and recall 0.81. Most misses are second hits of double kicks, smeared by the first kick's tail.
+  Clap/snare: precision 0.80, recall 0.89. A hand check of 20 loops had the kick right in 19 and the backbeat right in about 15.
   Hats, shakers and open hats together score F1 0.85, but telling a closed hat from a shaker is only about 60% right.
   Perc and rim are weak (F1 about 0.4). Ride and crash cannot be detected in full mixes; their numbers come from stems only.
 - Ghost notes below -18 dB are mostly missed, so ghost rates are **lower bounds**. The UKG numbers that come from stems are the most reliable.
 - Downbeat: loops are assumed to start on bar 1 (sample-pack convention), with a small latency correction.
+- **Swing range**: garage and speed garage medians are 0.29-0.33 of a 16th (MPC 64-67%), and the top quarter reach 0.35-0.42.
+  `DrumEngine` caps the delay at 0.65 x 0.45 = 0.29 of a 16th, so the heaviest garage swing cannot be reproduced. Consider raising the
+  cap to about 0.9 (0.40 of a 16th).
+- Tech house: most of its loops were top/perc loops, so its kick/clap/snare body comes from `house_family`. Its fill rates come from
+  49 of its own 4-bar loops.

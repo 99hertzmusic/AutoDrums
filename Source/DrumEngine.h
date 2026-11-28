@@ -70,7 +70,7 @@ public:
     }
 
     void setStyle (GrooveStyle newStyle) { style = newStyle; }
-    void setSwing (float newSwing) { laneSwing.fill (juce::jlimit (0.0f, 0.65f, newSwing)); }
+    void setSwing (float newSwing) { laneSwing.fill (juce::jlimit (0.0f, maxSwing, newSwing)); }
     void setDensity (float newDensity) { density = juce::jlimit (0.0f, 1.0f, newDensity); }
     void setVariation (float newVariation) { variation = juce::jlimit (0.0f, 1.0f, newVariation); }
     void setFallbackBpm (double bpm) { fallbackBpm = juce::jlimit (20.0, 300.0, bpm); }
@@ -78,7 +78,10 @@ public:
     void setKickPitchSemitones (float semitones) { lanePitch[(size_t) DrumLane::kick] = juce::jlimit (-24.0f, 24.0f, semitones); }
     void setLanePitchSemitones (DrumLane lane, float semitones) { lanePitch[(size_t) lane] = juce::jlimit (-24.0f, 24.0f, semitones); }
     void setLaneLevelDb (DrumLane lane, float db) { laneLevelDb[(size_t) lane] = juce::jlimit (-24.0f, 12.0f, db); }
-    void setLaneSwing (DrumLane lane, float newSwing) { laneSwing[(size_t) lane] = juce::jlimit (0.0f, 0.65f, newSwing); }
+    void setLaneSwing (DrumLane lane, float newSwing) { laneSwing[(size_t) lane] = juce::jlimit (0.0f, maxSwing, newSwing); }
+    // 2.0: the cap went from 0.65 (~0.29 of a 16th late, MPC ~63 %) to 0.9 (~0.4 of a 16th, MPC ~70 %) so garage / UKG 4x4
+    // can reach their real swing (MPC 64-67 %). Values below 0.65 mean exactly what they did in 1.x.
+    static constexpr float maxSwing = 0.9f;
     void setLaneAttackMs (DrumLane lane, float amount) { laneAttackMs[(size_t) lane] = juce::jlimit (-100.0f, 100.0f, amount); }
     void setLaneDecayMs (DrumLane lane, float percent) { laneDecayMs[(size_t) lane] = juce::jlimit (5.0f, 100.0f, percent); }
     void setLaneReleaseMs (DrumLane lane, float ms) { laneReleaseMs[(size_t) lane] = juce::jlimit (1.0f, 100.0f, ms); }

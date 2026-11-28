@@ -28,6 +28,25 @@ struct LaneMap
     bool hasFill = false;
 };
 
+// Learned from Sam's loop library (style_rules.json): per-step probabilities + velocities for kick / clap / snare
+// (the hat / perc transcription is low confidence, so those lanes keep the built-in maps), bar-2 and phrase-end
+// step boosts, and the rates of the typical fill moves.
+enum Where { wBar2 = 0, wPhrase4, wBar4of8, wBar8of8, numWhere };
+enum FillMove { fmClapSnareLastBeat = 0, fmClapSnare15or16, fmClapSnareRoll, fmClapSnareRollLong, fmSnarePickup16,
+                fmKickRemovedBeat4, fmKickRemoved2ndHalf, fmKickAddedLastBeat, fmOpenHatAdded, fmOpenHatLastBeat,
+                fmHatRoll, fmPercRoll, fmGapLastBeat, numFillMoves };
+struct Learned
+{
+    bool on = false;
+    juce::String from;                                     // e.g. "tech_house (kick / clap from house_family)"
+    struct Lane { bool on = false; float presence = 1.0f; std::array<float, 16> prob {}, vel {}; std::array<bool, 16> anchor {}; };
+    std::array<Lane, DrumEngine::laneCount> lanes;
+    struct Boost { std::array<float, 16> add {}, remove {}, addVel {}; bool on = false; };
+    std::array<std::array<Boost, DrumEngine::laneCount>, numWhere> boost;
+    std::array<std::array<float, numFillMoves>, numWhere> rate {};   // net rate of each fill move (fallbacks resolved)
+    float swingRange[2] { 0.0f, 0.0f };                    // plugin swing p25..p75
+};
+
 struct StyleDef
 {
     juce::String name, line;
@@ -35,6 +54,8 @@ struct StyleDef
     float swingPct = 54.0f;          // hats / shaker / rim / perc
     bool crashAfterFill = true;
     std::vector<LaneMap> lanes;
+    Learned learned;
+    bool keepBuiltInFills = false;   // learned lanes still play the built-in fill map (the jungle snare rushes)
 };
 
 int numStyles();

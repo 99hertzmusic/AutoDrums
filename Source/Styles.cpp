@@ -144,6 +144,25 @@ std::vector<StyleDef>& defs()
             L (D::openHat,   "..9...9...9...9."),
             L (D::shaker,    "3333333333333333"),
             L (D::tom,       "................", "..........5.6789") });
+        // Sam 28 Nov 2026: the groove from our "How to make Jungle Rollers" video (1.3M TikTok / 2.4M IG views), so the
+        // drum videos can be made in AutoDrums. Anchors and ghosts sit so the "Jungle Rollers (Classic)" preset plays the
+        // video's exact bar; RANDOM / higher AMOUNT bring in the low-weight extras. The video's chopped break has no lane
+        // here (one-shots only); its offbeat ride is the open-hat lane. Kept out of the learned-rules targets on purpose.
+        add ("Jungle Rollers Classic", "Kick on 1 + the & of 3, snare 2 + 4, ghosts on 8, 10, 16, 8th hats, ride on the offbeat (174 BPM)", 174, 50.0f, false, {
+            L (D::kick,      "F.........9..2.."),
+            L (D::snare,     "..1.F..4.4.1F.14"),
+            L (D::closedHat, "7171717171717171"),
+            L (D::openHat,   "..6...6...6...6."),
+            L (D::percussion,".....1.......1..") });
+        add ("UK Garage 4x4", "Garage house: 4x4 kick, heavy-swung hats, clap 2 + 4 with skippy ghosts", 130, 67.0f, true, {
+            L (D::kick,      "F...F...F...F...", "............-.3."),
+            L (D::clap,      "....F.......F...", "..............67"),
+            L (D::snare,     ".......3..3....3", "...........5.678"),
+            L (D::closedHat, "2727272727272727"),
+            L (D::openHat,   "..8...8...8...8."),
+            L (D::rim,       "...5.......5...."),
+            L (D::shaker,    "3636363636363636"),
+            L (D::percussion,"......3.......3.") });
         return v;
     }();
     return s;
@@ -153,7 +172,7 @@ juce::String learned;
 
 const DrumLane styleLanes[] { D::kick, D::clap, D::snare, D::closedHat, D::openHat, D::rim, D::shaker, D::tom, D::percussion, D::crash };
 
-float engineSwing (float pct) { return juce::jlimit (0.0f, 0.65f, ((pct - 50.0f) / 50.0f) / 0.45f); }
+float engineSwing (float pct) { return juce::jlimit (0.0f, DrumEngine::maxSwing, ((pct - 50.0f) / 50.0f) / 0.45f); }
 
 const LaneMap* mapFor (const StyleDef& d, DrumLane l)
 {
@@ -193,15 +212,165 @@ bool isFillBar (int bar, int bars, int fills, bool* light)
     }
 }
 
+// ── Learned (style_rules.json) ─────────────────────────────────────────────
+// Body (kick / clap / snare): bar 1 is drawn from the per-step probabilities (anchors always; DENSITY scales the rest,
+// AMOUNT jitters them), then copied to every bar, VARIATION re-drawing a few steps (the README's suggested algorithm).
+// Velocities are the measured per-step means, so ghosts come out quiet by themselves.
+static float learnedScale (const Params& p) { return 0.4f + 1.6f * juce::jlimit (0.0f, 1.0f, p.variation); }
+
+// role: 0 = a normal lane, 1 = carries the backbeat (2 + 4 always), 2 = clap / snare left out of this pattern
+static void generateLearnedLane (DrumEngine& e, const Params& p, DrumLane lane, int bars, int role)
+{
+    if (role == 2) return;
+    const auto& ln = get (p.style).learned.lanes[(size_t) lane];
+    juce::Random r ((juce::int64) p.seed * 7919 + (int) lane * 104729 + 29);
+    const float dens = std::pow (juce::jlimit (0.0f, 1.5f, p.density / 0.72f), 1.3f);
+    std::array<float, 16> pr {};
+    for (int s = 0; s < 16; ++s)
+    {
+        const float base = ln.prob[(size_t) s];
+        pr[(size_t) s] = ln.anchor[(size_t) s] ? 1.0f : juce::jlimit (0.0f, 1.0f, base * dens * (1.0f + (r.nextFloat() - 0.5f) * 2.0f * p.amount));
+    }
+    // AMOUNT: subtle = close to the most typical bar (steps that happen more often than not), wild = a free roll
+    auto draw = [&] (int s)
+    {
+        const float q = pr[(size_t) s];
+        if (r.nextFloat() < 0.15f + 0.85f * p.amount) return r.nextFloat() < q;
+        return q >= 0.5f || r.nextFloat() < q * 0.15f;
+    };
+    std::array<bool, 16> bar1 {};
+    for (int s = 0; s < 16; ++s)
+    {
+        const bool anchor = ln.anchor[(size_t) s] || (role == 1 && (s == 4 || s == 12));
+        bar1[(size_t) s] = anchor ? p.density > 0.02f : draw (s);
+    }
+    for (int bar = 0; bar < bars; ++bar)
+        for (int s = 0; s < 16; ++s)
+        {
+            bool on = bar1[(size_t) s];
+            const bool anchor = ln.anchor[(size_t) s] || (role == 1 && (s == 4 || s == 12));
+            if (bar > 0 && ! anchor && r.nextFloat() < p.variation * 0.25f) on = draw (s);
+            if (! on) continue;
+            const float v = ln.vel[(size_t) s] > 0.0f ? ln.vel[(size_t) s] : 0.7f;
+            e.setStep (lane, bar * 16 + s, true, juce::jlimit (0.06f, 1.0f, v * (0.92f + 0.16f * r.nextFloat())));
+        }
+}
+
+// Fills from the measured move rates: bars 2 and 6 (the response bars) get at most one move, the fill bars (4 / 8,
+// per the FILLS setting) up to two, each rolled at its net rate (phrase-end minus an ordinary bar) times the VARIATION
+// scale (0 = 0.4x, 0.25 = ~0.8x measured, 1 = 2x). Then the small per-step boosts for kick / clap / snare.
+static void applyLearnedFills (DrumEngine& e, const Params& p, int bars)
+{
+    const auto& L = get (p.style).learned;
+    juce::Random r ((juce::int64) p.seed * 4241 + 77);
+    const float base = learnedScale (p);
+    auto touched = [&] (DrumLane l) { return ! p.keep.test ((size_t) l) && (p.onlyLane < 0 || p.onlyLane == (int) l); };
+    auto backbeat = [&] (int bar) { return e.getStep (D::clap, bar * 16 + 4).active || e.getStep (D::clap, bar * 16 + 12).active ? D::clap : D::snare; };
+    for (int bar = 1; bar < bars; ++bar)
+    {
+        bool light = false;
+        int where = -1;
+        float scale = base;
+        if (p.fills != fillsOff && isFillBar (bar, bars, p.fills, &light))
+        {
+            where = bars >= 8 ? ((bar + 1) % 8 == 0 ? wBar8of8 : wBar4of8) : wPhrase4;
+            if (light) scale *= 0.8f;
+        }
+        else if (bar % 4 == 1) { where = wBar2; scale *= 0.7f; }
+        if (where < 0) continue;
+        const int b0 = bar * 16;
+        int moves = 0;
+        const int maxMoves = where == wBar2 ? 1 : 2;
+        std::array<int, numFillMoves> order {};
+        for (int i = 0; i < numFillMoves; ++i) order[(size_t) i] = i;
+        for (int i = numFillMoves - 1; i > 0; --i) std::swap (order[(size_t) i], order[(size_t) r.nextInt (i + 1)]);
+        // the most typical moves get the first roll (stable sort keeps the shuffle among equal rates)
+        std::stable_sort (order.begin(), order.end(), [&] (int a, int b) { return L.rate[(size_t) where][(size_t) a] > L.rate[(size_t) where][(size_t) b]; });
+        for (int mv : order)
+        {
+            if (moves >= maxMoves) break;
+            if (mv == fmGapLastBeat && get (p.style).keepBuiltInFills && where != wBar2) continue;   // keep the snare rush
+            const float rate = L.rate[(size_t) where][(size_t) mv] * scale;
+            if (rate <= 0.0f || r.nextFloat() >= rate) continue;
+            const auto bb = backbeat (bar);
+            switch (mv)
+            {
+                case fmClapSnareLastBeat:  if (touched (bb)) e.setStep (bb, b0 + 13 + r.nextInt (3), true, 0.72f); break;
+                case fmClapSnare15or16:    if (touched (bb)) e.setStep (bb, b0 + 14 + r.nextInt (2), true, 0.78f); break;
+                case fmClapSnareRoll:      if (touched (D::snare)) for (int s = 12; s < 16; ++s) e.setStep (D::snare, b0 + s, true, 0.45f + 0.15f * (float) (s - 12)); break;
+                case fmClapSnareRollLong:  if (touched (D::snare)) for (int s = 8; s < 16; ++s) e.setStep (D::snare, b0 + s, true, 0.3f + 0.09f * (float) (s - 8)); break;
+                case fmSnarePickup16:      if (touched (D::snare)) e.setStep (D::snare, b0 + 15, true, 0.6f); break;
+                case fmKickRemovedBeat4:   if (touched (D::kick)) for (int s = 12; s < 16; ++s) e.setStep (D::kick, b0 + s, false, 0.0f); break;
+                case fmKickRemoved2ndHalf: if (touched (D::kick)) for (int s = 8; s < 16; ++s) e.setStep (D::kick, b0 + s, false, 0.0f); break;
+                case fmKickAddedLastBeat:  if (touched (D::kick)) e.setStep (D::kick, b0 + 13 + r.nextInt (3), true, 0.75f); break;
+                case fmOpenHatAdded:       if (touched (D::openHat)) e.setStep (D::openHat, b0 + 2 + 4 * r.nextInt (4), true, 0.8f); break;
+                case fmOpenHatLastBeat:    if (touched (D::openHat)) e.setStep (D::openHat, b0 + 14, true, 0.85f); break;
+                case fmHatRoll:            if (touched (D::closedHat)) for (int s = 12; s < 16; ++s) e.setStep (D::closedHat, b0 + s, true, 0.5f + 0.1f * (float) (s - 12)); break;
+                case fmPercRoll:           if (touched (D::percussion)) for (int s = 12; s < 16; ++s) e.setStep (D::percussion, b0 + s, true, 0.5f + 0.12f * (float) (s - 12)); break;
+                case fmGapLastBeat:        // the drop-out: everything stops for the last beat
+                    for (int l = 0; l < DrumEngine::laneCount; ++l)
+                        if ((DrumLane) l != D::crash && touched ((DrumLane) l))
+                            for (int s = 12; s < 16; ++s) e.setStep ((DrumLane) l, b0 + s, false, 0.0f);
+                    break;
+                default: break;
+            }
+            ++moves;
+            if (mv == fmGapLastBeat) break;
+        }
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+        {
+            const auto& bo = L.boost[(size_t) where][(size_t) l];
+            if (! bo.on || ! touched ((DrumLane) l)) continue;
+            for (int s = 0; s < 16; ++s)
+            {
+                if (r.nextFloat() < juce::jmax (0.0f, bo.add[(size_t) s]) * scale * 0.6f)
+                    e.setStep ((DrumLane) l, b0 + s, true, bo.addVel[(size_t) s] > 0.0f ? bo.addVel[(size_t) s] : 0.6f);
+                if (s != 0 && r.nextFloat() < juce::jmax (0.0f, bo.remove[(size_t) s]) * scale * 0.6f)
+                    e.setStep ((DrumLane) l, b0 + s, false, 0.0f);
+            }
+        }
+    }
+}
+
 void generate (DrumEngine& e, const Params& p)
 {
     const auto& def = get (p.style);
     const int bars = juce::jlimit (1, DrumEngine::maxBars, p.bars);
     const float T = 10.0f + (1.0f - juce::jlimit (0.0f, 1.0f, p.density)) * 230.0f;
+    const auto& L2 = def.learned;
+    // learned clap / snare: one of them carries 2 + 4 (picked by how often each is there), the other joins at its presence
+    int roleClap = 0, roleSnare = 0;
+    if (L2.on && L2.lanes[(size_t) D::clap].on && L2.lanes[(size_t) D::snare].on)
+    {
+        juce::Random rb ((juce::int64) p.seed * 2713 + 3);
+        const float pc = L2.lanes[(size_t) D::clap].presence, ps = L2.lanes[(size_t) D::snare].presence;
+        const bool clapLeads = rb.nextFloat() < pc / (pc + ps);
+        (clapLeads ? roleClap : roleSnare) = 1;
+        int& other = clapLeads ? roleSnare : roleClap;
+        other = rb.nextFloat() < (clapLeads ? ps : pc) * juce::jlimit (0.3f, 1.3f, p.density / 0.72f) ? 0 : 2;
+    }
     for (auto lane : styleLanes)
     {
         if (! laneTouched (p, lane)) continue;
         e.clearLaneSteps (lane);
+        if (L2.on && L2.lanes[(size_t) lane].on)
+        {
+            generateLearnedLane (e, p, lane, bars, lane == D::clap ? roleClap : lane == D::snare ? roleSnare : 0);
+            if (const auto* fm = mapFor (def, lane); def.keepBuiltInFills && fm != nullptr && fm->hasFill)
+                for (int bar = 0; bar < bars; ++bar)
+                {
+                    bool light = false;
+                    if (! isFillBar (bar, bars, p.fills, &light)) continue;
+                    juce::Random fr ((juce::int64) p.seed * 131 + bar * 17 + (int) lane);
+                    for (int s = light ? 12 : 0; s < 16; ++s)
+                    {
+                        const int f = fm->fill[(size_t) s];
+                        if (f < 0) e.setStep (lane, bar * 16 + s, false, 0.0f);
+                        else if (f > 0) e.setStep (lane, bar * 16 + s, true, velocityFor ((float) (light ? f * 0.85f : f), fr));
+                    }
+                }
+            continue;
+        }
         const auto* m = mapFor (def, lane);
         if (m == nullptr) continue;
         juce::Random r ((juce::int64) p.seed * 7919 + (int) lane * 104729 + 17);
@@ -230,6 +399,7 @@ void generate (DrumEngine& e, const Params& p)
             }
         }
     }
+    if (L2.on) applyLearnedFills (e, p, bars);
     // crash on the bar after a fill
     if (def.crashAfterFill && p.fills != fillsOff && laneTouched (p, D::crash) && p.density > 0.3f)
         for (int bar = 0; bar < bars; ++bar)
@@ -357,69 +527,121 @@ bool loadAnalysisRules (const juce::var& root, const juce::String& from)
 {
     auto* st = root.getProperty ("styles", {}).getDynamicObject();
     if (st == nullptr) return false;
-    auto* laneMap = root.getProperty ("lane_map", {}).getDynamicObject();
+    // Kick / clap / snare come from the file. Hats, shaker, perc and rim keep the built-in maps (their transcription is
+    // low confidence: closed hat vs shaker ~60 %) but take the learned swing. Afro isn't in the file (too few loops);
+    // Jungle Rollers Classic is the winning video's exact bar and Jungle Steppers is half-time: both stay built-in.
     const std::pair<const char*, std::vector<const char*>> targets[] {
         { "house", { "House" } }, { "speed_garage", { "Speed Garage" } }, { "ukg_2step", { "UK Garage 2-Step" } },
-        { "tech_house", { "Tech House" } }, { "deep_minimal", { "Deep / Minimal" } }, { "hard_house", { "Hard House" } },
-        { "breaks_jungle", { "Breaks", "Jungle Rollers", "Jungle Choppy Break" } }, { "afro", { "Afro House" } } };
+        { "ukg_4x4", { "UK Garage 4x4" } }, { "tech_house", { "Tech House" } }, { "deep_minimal", { "Deep / Minimal" } },
+        { "hard_house", { "Hard House" } }, { "breaks_jungle", { "Breaks", "Jungle Rollers", "Jungle Choppy Break" } } };
+    static const char* moveNames[numFillMoves] { "clapsnare_added_last_beat", "clapsnare_on_15_or_16", "clapsnare_roll", "clapsnare_roll_long",
+        "snare_pickup_16", "kick_removed_beat4", "kick_removed_2nd_half", "kick_added_last_beat", "openhat_added", "openhat_added_last_beat",
+        "hat_roll", "perc_roll", "gap_last_beat" };
+    static const char* whereNames[numWhere] { "bar2", "phrase_end_4", "bar4_of_8", "bar8_of_8" };
+    auto num = [] (const juce::var& v, float dflt)
+    {
+        return (v.isDouble() || v.isInt() || v.isInt64()) ? (float) (double) v : dflt;
+    };
+    auto rates = [&] (const juce::var& sv, std::array<std::array<float, numFillMoves>, numWhere>& out)
+    {
+        for (auto& w : out) w.fill (-1.0f);   // -1 = not measured
+        const auto fr = sv["fills"]["feature_rates"];
+        for (int m = 0; m < numFillMoves; ++m)
+        {
+            const auto net = fr[moveNames[m]]["net"];
+            if (! net.isObject()) continue;
+            for (int w = 0; w < numWhere; ++w) out[(size_t) w][(size_t) m] = num (net[whereNames[w]], -1.0f);
+        }
+    };
     int used = 0;
     for (auto& [key, names] : targets)
     {
         const auto sv = st->getProperty (key);
         if (! sv.isObject()) continue;
-        for (auto* nm : names)
-            for (auto& def : defs())
+        Learned L;
+        L.on = true;
+        L.from = key;
+        if (auto* body = sv["body"].getDynamicObject())
+            for (auto ln : { D::kick, D::clap, D::snare })
             {
-                if (def.name != nm) continue;
-                const auto sw = sv["swing"];
-                if (sw.isObject() && sw.hasProperty ("mpc_percent"))
-                    if (const double m = middleOf (sw["mpc_percent"]); m >= 50.0) def.swingPct = (float) juce::jlimit (50.0, 70.0, m);
-                if (auto* body = sv["body"].getDynamicObject())
-                    for (auto& prop : body->getProperties())
-                    {
-                        juce::String laneName = prop.name.toString();
-                        if (laneMap != nullptr && laneMap->hasProperty (prop.name)) laneName = laneMap->getProperty (prop.name).toString();
-                        const int li = laneFromName (laneName);
-                        const auto prob = prop.value["prob"];
-                        if (li < 0 || ! prob.isArray() || prob.size() < 16) continue;
-                        LaneMap* m = nullptr;
-                        for (auto& x : def.lanes) if ((int) x.lane == li) m = &x;
-                        if (m == nullptr) { def.lanes.push_back ({ (DrumLane) li }); m = &def.lanes.back(); }
-                        for (int i = 0; i < 16; ++i)
-                        {
-                            const double pr = prob[i];
-                            m->body[(size_t) i] = pr >= 0.85 ? 255 : (int) std::round (juce::jlimit (0.0, 1.0, pr) * 230.0);
-                        }
-                        ++used;
-                    }
-                const auto tpl = sv["fills"]["templates"];
-                if (tpl.isArray())
+                const char* nm = ln == D::kick ? "kick" : ln == D::clap ? "clap" : "snare";
+                const auto b = body->getProperty (nm);
+                if (! b["prob"].isArray() || b["prob"].size() < 16) continue;
+                auto& lane = L.lanes[(size_t) ln];
+                lane.on = true;
+                lane.presence = juce::jlimit (0.3f, 1.0f, num (b["presence"], 1.0f));
+                juce::Array<int> anchors;
+                if (b["anchors"].isArray()) for (int i = 0; i < b["anchors"].size(); ++i) anchors.add ((int) b["anchors"][i]);
+                for (int s = 0; s < 16; ++s)
                 {
-                    for (auto& m : def.lanes) { m.fill.fill (0); m.hasFill = false; }
-                    for (int k = 0; k < tpl.size(); ++k)
-                    {
-                        const auto t = tpl[k];
-                        const double pr = t["prob"];
-                        if (pr < 0.08) continue;
-                        juce::String laneName = t["lane"].toString();
-                        if (laneMap != nullptr && laneMap->hasProperty (juce::Identifier (laneName))) laneName = laneMap->getProperty (juce::Identifier (laneName)).toString();
-                        const int li = laneFromName (laneName);
-                        if (li < 0) continue;
-                        LaneMap* m = nullptr;
-                        for (auto& x : def.lanes) if ((int) x.lane == li) m = &x;
-                        if (m == nullptr) { def.lanes.push_back ({ (DrumLane) li }); m = &def.lanes.back(); }
-                        const bool add = t["action"].toString() == "add";
-                        const auto steps = t["steps"];
-                        for (int j = 0; j < steps.size(); ++j)
-                        {
-                            const int s = juce::jlimit (0, 15, (int) steps[j]);
-                            if (add) m->fill[(size_t) s] = juce::jmax (m->fill[(size_t) s], (int) (150 + juce::jlimit (0.0, 1.0, pr) * 105.0));
-                            else if (pr > 0.2) m->fill[(size_t) s] = -1;
-                        }
-                        m->hasFill = true;
-                    }
+                    // the file's rates are over every loop; a lane that's there plays its steps prob / presence of the time
+                    // kick: relative to its downbeat (the 2-step kick on the & of 3 is there whenever there's a kick at all)
+                    const float kickNorm = juce::jmax (0.5f, num (b["prob"][0], 1.0f));
+                    lane.prob[(size_t) s] = juce::jlimit (0.0f, 1.0f, num (b["prob"][s], 0.0f) / (ln == D::kick ? kickNorm : lane.presence));
+                    lane.vel[(size_t) s] = b["vel"].isArray() ? num (b["vel"][s], -1.0f) : -1.0f;
+                    lane.anchor[(size_t) s] = anchors.contains (s) || lane.prob[(size_t) s] >= 0.85f
+                                              || (ln == D::kick && s == 0 && lane.prob[0] >= 0.7f);   // every style starts on the 1
+                }
+                if (b.hasProperty ("from_style")) L.from << " (" << nm << " from " << b["from_style"].toString() << ")";
+            }
+        const auto sw = sv["swing"];
+        if (sw.isObject())
+        {
+            const auto rr = sw["random_range_plugin_param"];
+            if (rr.isArray() && rr.size() == 2) { L.swingRange[0] = num (rr[0], 0.0f); L.swingRange[1] = num (rr[1], 0.0f); }
+        }
+        // fill moves: own rates; 8-bar positions from the pooled style when missing, then from phrase_end_4
+        rates (sv, L.rate);
+        const auto from8 = sv["fills"]["bar8_from_style"].toString();
+        if (from8.isNotEmpty() && st->hasProperty (juce::Identifier (from8)))
+        {
+            std::array<std::array<float, numFillMoves>, numWhere> pooled;
+            rates (st->getProperty (juce::Identifier (from8)), pooled);
+            for (int w : { (int) wBar4of8, (int) wBar8of8 })
+                for (int m = 0; m < numFillMoves; ++m)
+                    if (L.rate[(size_t) w][(size_t) m] < 0.0f) L.rate[(size_t) w][(size_t) m] = pooled[(size_t) w][(size_t) m];
+        }
+        for (int w : { (int) wBar4of8, (int) wBar8of8 })
+            for (int m = 0; m < numFillMoves; ++m)
+                if (L.rate[(size_t) w][(size_t) m] < 0.0f) L.rate[(size_t) w][(size_t) m] = L.rate[wPhrase4][(size_t) m] * (w == wBar8of8 ? 1.2f : 1.0f);
+        for (auto& w : L.rate) for (auto& v : w) v = juce::jmax (0.0f, v);
+        // bar 4 of an 8-bar pattern is also the end of a 4-bar phrase: it gets at least the phrase-end rates
+        for (int m = 0; m < numFillMoves; ++m)
+            L.rate[wBar4of8][(size_t) m] = juce::jmax (L.rate[wBar4of8][(size_t) m], L.rate[wPhrase4][(size_t) m]);
+        // per-step boosts (kick / clap / snare)
+        const auto sb = sv["fills"]["step_boost"];
+        for (int w = 0; w < numWhere; ++w)
+        {
+            auto wv = sb[whereNames[w]];
+            if (! wv.isObject() && w >= wBar4of8) wv = sb["phrase_end_4"];
+            if (! wv.isObject()) continue;
+            for (auto ln : { D::kick, D::clap, D::snare })
+            {
+                const auto lv = wv[ln == D::kick ? "kick" : ln == D::clap ? "clap" : "snare"];
+                if (! lv["add"].isArray() || lv["add"].size() < 16) continue;
+                auto& bo = L.boost[(size_t) w][(size_t) ln];
+                bo.on = true;
+                for (int s = 0; s < 16; ++s)
+                {
+                    bo.add[(size_t) s] = num (lv["add"][s], 0.0f);
+                    bo.remove[(size_t) s] = lv["remove"].isArray() ? num (lv["remove"][s], 0.0f) : 0.0f;
+                    bo.addVel[(size_t) s] = lv["add_vel"].isArray() ? num (lv["add_vel"][s], -1.0f) : -1.0f;
                 }
             }
+        }
+        for (auto* nm : names)
+            for (auto& def : defs())
+                if (def.name == nm)
+                {
+                    def.learned = L;
+                    // jungle: the learned kick, swing and fill rates; the ghost-heavy snare / clap writing stays built-in
+                    // (breaks_jungle pools 130 BPM breaks with jungle, and its clap / snare split is noisy)
+                    if (def.name.startsWith ("Jungle")) def.learned.lanes[(size_t) D::snare].on = def.learned.lanes[(size_t) D::clap].on = false;
+                    def.keepBuiltInFills = def.name.startsWith ("Jungle");
+                    if (sw.isObject())
+                        if (const double m = middleOf (sw["mpc_percent"]); m >= 50.0) def.swingPct = (float) juce::jlimit (50.0, 70.0, m);
+                    ++used;
+                }
     }
     if (used > 0) learned = from;
     return used > 0;
@@ -457,6 +679,7 @@ const Preset presets[] = {
     { "Ghost Notes",         5, 0.82f, 0.50f, 0.40f, 307, 8, fillsAuto, "",       "More ghost snares in between." },
     { "Nu Skool",            5, 0.65f, 0.40f, 0.25f, 419, 4, fills4,    "",       "Tighter and punchier." },
 
+    { "Jungle Rollers (Classic)", 12, 0.75f, 0.15f, 0.10f, 101, 4, fillsOff, "", "The groove from our most-watched video, on the jungle kit.", 2 },
     { "Video Game Roller",   6, 0.75f, 0.35f, 0.30f, 191, 8, fillsAuto, "",       "Rolling ghosts on the Video Game Jungle kit.", 2 },
     { "Night Racer",         6, 0.85f, 0.45f, 0.35f, 313, 8, fills4,    "",       "Busier, with a snare rush every 4 bars.", 2 },
     { "Liquid Roll",         6, 0.62f, 0.30f, 0.20f, 421, 8, fillsAuto, "",       "Lighter ghosts, smooth shuffle." },
@@ -481,6 +704,8 @@ const Preset presets[] = {
 
     { "Disco Floor",         11, 0.75f, 0.30f, 0.20f, 223, 8, fillsAuto, "",       "Open-hat tss and a tom fill into bar 1." },
     { "Slow Jam",            11, 0.55f, 0.30f, 0.20f, 347, 4, fillsAuto, "",       "Laid back, fewer hats." },
+    { "Garage House",        13, 0.72f, 0.35f, 0.30f, 601, 8, fillsAuto, "",       "Heavy-swung hats over a 4x4, clap ghosts.", 1 },
+    { "Late 90s Shuffle",    13, 0.82f, 0.45f, 0.35f, 613, 8, fills4,    "garage", "Busier, fills every 4." },
     { "Boogie",              11, 0.85f, 0.40f, 0.30f, 457, 8, fills4,    "",       "Busy shaker, fills every 4." },
 };
 }

@@ -502,7 +502,7 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     variationAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "variation", variationKnob);
     outputAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "output", outputKnob);
     outputKnob.setTextValueSuffix (" dB");
-    swingKnob.setRange (0.0, 0.65, 0.01);
+    swingKnob.setRange (0.0, DrumEngine::maxSwing, 0.01);
     pitchKnob.setRange (-24.0, 24.0, 1.0);  pitchKnob.setTextValueSuffix (" st");
     levelKnob.setRange (-24.0, 12.0, 0.1);  levelKnob.setTextValueSuffix (" dB");
     attackKnob.setRange (-100.0, 100.0, 1.0); attackKnob.setTextValueSuffix (" %");

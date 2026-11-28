@@ -1092,7 +1092,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoDrumsAudioProcessor::cre
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "style", 2 }, "Style", juce::StringArray { "House", "Speed Garage", "UK Garage 2-Step", "Tech House", "Deep / Minimal",
                                                                      "Breaks", "Jungle Rollers", "Jungle Choppy Break", "Jungle Steppers",
-                                                                     "Hard House", "Afro House", "Disco / R&B" }, 0));
+                                                                     "Hard House", "Afro House", "Disco / R&B", "Jungle Rollers Classic", "UK Garage 4x4" }, 0));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "amount", 2 }, "Random Amount", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.35f));
     params.push_back (std::make_unique<juce::AudioParameterChoice> (

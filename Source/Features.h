@@ -25,11 +25,13 @@ namespace gate
     // 1.0 already had MIDI / AUDIO / STEMS drag-out for free, so they stay free (taking them away would break 1.0 users).
     inline constexpr bool upgradeLoopDrag    = false;
 
-    // Styles (Styles.cpp order): House, Speed Garage, UK Garage 2-Step, Tech House, Jungle Rollers are free; the other 7 need the upgrade.
+    // Styles (Styles.cpp order): House, Speed Garage, UK Garage 2-Step, Tech House, Jungle Rollers, Jungle Rollers Classic are free; the other 7 need the upgrade.
     // 0 House, 1 Speed Garage, 2 UK Garage 2-Step, 3 Tech House, 4 Deep / Minimal, 5 Breaks, 6 Jungle Rollers,
-    // 7 Jungle Choppy Break, 8 Jungle Steppers, 9 Hard House, 10 Afro House, 11 Disco / R&B
-    inline constexpr int numStyles = 12;
-    inline constexpr bool upgradeStyle[numStyles] = { false, false, false, false, true, true, false, true, true, true, true, true };
+    // 7 Jungle Choppy Break, 8 Jungle Steppers, 9 Hard House, 10 Afro House, 11 Disco / R&B,
+    // 12 Jungle Rollers Classic (the groove from our most-watched video; free so anyone coming from the video can play it),
+    // 13 UK Garage 4x4 (upgrade)
+    inline constexpr int numStyles = 14;
+    inline constexpr bool upgradeStyle[numStyles] = { false, false, false, false, true, true, false, true, true, true, true, true, false, true };
     inline constexpr int  freePresetsPerStyle = 2;   // factory presets: the first 2 of each free style; the rest need the upgrade
     inline constexpr bool upgradeUserPresets  = true;   // save / load your own presets
     inline constexpr bool upgradeRandomSounds = true;   // RANDOM SOUNDS (draws from DRUM FINDER)
@@ -53,9 +55,9 @@ inline const char* const upgradeLines[] = {
     "DRUM FINDER: sorts your folders (Splice too) into kicks, snares, hats...",
     "Click through sounds while the beat plays, star favourites",
     "SIMILAR: the 20 closest sounds. SHUFFLE KIT: a matching new kit",
-    "7 more styles, every factory preset, your own presets, RANDOM SOUNDS",
+    "8 more styles, every factory preset, your own presets, RANDOM SOUNDS",
     "3 new lanes: RIM, SHAKER, TOM + KIT drag-out",
 };
 inline constexpr int numUpgradeLines = 5;
-inline const char* const freeLine = "Free forever: 5 styles, RANDOM + HISTORY, every 1.0 lane, your own samples";
+inline const char* const freeLine = "Free forever: 6 styles, RANDOM + HISTORY, every 1.0 lane, your own samples";
 } // namespace ad
