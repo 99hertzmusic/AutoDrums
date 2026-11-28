@@ -2,11 +2,11 @@ cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Build universal macOS binaries")
 
-project(AutoDrums VERSION 1.0.2 LANGUAGES C CXX)
+project(AutoDrums VERSION 2.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 option(AUTODRUMS_BUILD_STANDALONE "Build the internal standalone authoring app" ON)
 
 set(AUTODRUMS_FORMATS VST3)
@@ -17,15 +17,16 @@ if(AUTODRUMS_BUILD_STANDALONE)
     list(APPEND AUTODRUMS_FORMATS Standalone)
 endif()
 
-include(FetchContent)
-
-FetchContent_Declare(
-    JUCE
-    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-    GIT_TAG 8.0.8
-)
-
-FetchContent_MakeAvailable(JUCE)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/CMakeLists.txt")
+    add_subdirectory(JUCE)
+else()
+    include(FetchContent)
+    FetchContent_Declare(JUCE
+        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+        GIT_TAG        8.0.13
+        GIT_SHALLOW    TRUE)
+    FetchContent_MakeAvailable(JUCE)
+endif()
 
 juce_add_binary_data(AutoDrumsAssets
     SOURCES
@@ -36,7 +37,29 @@ juce_add_binary_data(AutoDrumsAssets
         Resources/DefaultSamples/closed_hat_crispy_808_b.wav
         Resources/DefaultSamples/crash_909_long_b.wav
         Resources/DefaultSamples/perc_baker_bongo_c.wav
+        Resources/DefaultSamples/rim_99hz_standard.wav
+        Resources/DefaultSamples/shaker_99hz_mid.wav
+        Resources/DefaultSamples/tom_99hz_low.wav
+        Resources/DefaultSamples/jungle_kick_short_punch.wav
+        Resources/DefaultSamples/jungle_kick_big_beat.wav
+        Resources/DefaultSamples/jungle_snare_pitched_crack.wav
+        Resources/DefaultSamples/jungle_snare_tight.wav
+        Resources/DefaultSamples/jungle_hat_closed_tick.wav
+        Resources/DefaultSamples/jungle_hat_open_short.wav
+        Resources/DefaultSamples/jungle_ride_tip.wav
+        Resources/Fonts/BarlowCondensed-Bold.ttf
+        Resources/Fonts/BarlowCondensed-SemiBold.ttf
+        Resources/Fonts/BarlowCondensed-Medium.ttf
+        Resources/Fonts/ShareTechMono-Regular.ttf
 )
+set_target_properties(AutoDrumsAssets PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Learned style rules from Sam's loop library (tools/README_style_rules.md): built in when present.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/style_rules.json")
+    juce_add_binary_data(AutoDrumsRules HEADER_NAME RulesData.h NAMESPACE RulesData SOURCES tools/style_rules.json)
+    set_target_properties(AutoDrumsRules PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    set(AUTODRUMS_RULES_LIB AutoDrumsRules)
+    set(AUTODRUMS_RULES_DEF AUTODRUMS_HAS_RULES=1)
+endif()
 
 juce_add_plugin(AutoDrums
     COMPANY_NAME "99Hertz"
@@ -55,19 +78,24 @@ juce_add_plugin(AutoDrums
 
 juce_generate_juce_header(AutoDrums)
 
+set(AUTODRUMS_CORE_SOURCES
+    Source/Finder/DrumAnalysis.cpp
+    Source/Finder/DrumLibrary.cpp
+    Source/Styles.cpp
+    Source/Licence/Licence.cpp
+    Source/Licence/tweetnacl.c)
+
 target_sources(AutoDrums
     PRIVATE
         Source/PluginProcessor.cpp
-        Source/PluginProcessor.h
         Source/PluginEditor.cpp
-        Source/PluginEditor.h
-        Source/Retro909LookAndFeel.cpp
-        Source/Retro909LookAndFeel.h
-        Source/DrumEngine.h
+        Source/FinderPanel.cpp
+        ${AUTODRUMS_CORE_SOURCES}
 )
 
 target_compile_definitions(AutoDrums
     PUBLIC
+        ${AUTODRUMS_RULES_DEF}
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
@@ -83,11 +111,30 @@ endif()
 target_link_libraries(AutoDrums
     PRIVATE
         AutoDrumsAssets
+        ${AUTODRUMS_RULES_LIB}
         juce::juce_audio_utils
+        juce::juce_dsp
+        juce::juce_cryptography
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
 )
+
+# Offline tests: DRUM FINDER classifier accuracy + similarity + indexer stress, engine, gates, state, UI snapshots, demo.
+option(AUTODRUMS_BUILD_TEST "Build the offline test app" OFF)
+if(AUTODRUMS_BUILD_TEST)
+    juce_add_console_app(AutoDrumsTest PRODUCT_NAME "AutoDrumsTest")
+    juce_generate_juce_header(AutoDrumsTest)
+    target_sources(AutoDrumsTest PRIVATE Test/Main.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/FinderPanel.cpp ${AUTODRUMS_CORE_SOURCES})
+    target_compile_definitions(AutoDrumsTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
+        ${AUTODRUMS_RULES_DEF} AUTODRUMS_TEST=1 JucePlugin_VersionString="2.0.0" JucePlugin_Name="AutoDrums" JUCE_MODAL_LOOPS_PERMITTED=1
+        JucePlugin_Build_Standalone=0)
+    target_include_directories(AutoDrumsTest PRIVATE Source)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(AutoDrumsTest PRIVATE -Wno-implicit-int-conversion-on-negation -Wno-switch-enum)
+    endif()
+    target_link_libraries(AutoDrumsTest PRIVATE AutoDrumsAssets ${AUTODRUMS_RULES_LIB} juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography juce::juce_recommended_config_flags)
+endif()
 
 juce_add_console_app(AutoDrumsStressTest
     PRODUCT_NAME "AutoDrumsStressTest"

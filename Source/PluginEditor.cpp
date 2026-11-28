@@ -1,790 +1,1214 @@
+// AutoDrums 2.0 – UI (99Hertz family look: brushed panel, knurled dials, lit keys, LED screens)
 #include "PluginEditor.h"
+#include "UI/Look.h"
 
-namespace
+// ── ProPanel ──────────────────────────────────────────────────────────────────
+static void styleBox (juce::TextEditor& t, const juce::String& placeholder)
 {
-constexpr int laneLabelWidth = 132;
-constexpr int soloWidth = 28;
-constexpr int muteWidth = 28;
-constexpr int stepGap = 4;
-
-int barsFromChoice (int choice)
-{
-    static constexpr int values[] { 1, 2, 4, 8 };
-    return values[juce::jlimit (0, 3, choice)];
+    t.setColour (juce::TextEditor::backgroundColourId, Pal::screen);
+    t.setColour (juce::TextEditor::textColourId, Pal::accent);
+    t.setColour (juce::TextEditor::outlineColourId, Pal::lampOff);
+    t.setColour (juce::TextEditor::focusedOutlineColourId, Pal::accent);
+    t.setColour (juce::CaretComponent::caretColourId, Pal::accent);
+    t.setFont (Fonts::led (15.0f, 0.02f));
+    t.setTextToShowWhenEmpty (placeholder, Pal::silkLo);
+    t.setIndents (10, 10);
+    t.setSelectAllWhenFocused (true);
 }
 
-namespace Pal
+ProPanel::ProPanel (AutoDrumsAudioProcessor& p) : proc (p)
 {
-    static const juce::Colour cream    { 0xff141920 };
-    static const juce::Colour orange   { 0xff00C8FF };
-    static const juce::Colour charcoal { 0xff253045 };
-    static const juce::Colour plastic  { 0xff1A2232 };
-    static const juce::Colour panel    { 0xff1C2330 };
-    static const juce::Colour ink      { 0xffD8E2F0 };
-    static const juce::Colour muted    { 0xff7A8FA8 };
-}
+    styleBox (emailBox, "you@email.com");
+    styleBox (keyBox, "99HZ-...");
+    subscribe.setColour (juce::ToggleButton::textColourId, Pal::silkMid);
+    subscribe.setColour (juce::ToggleButton::tickColourId, Pal::accent);
+    subscribe.setColour (juce::ToggleButton::tickDisabledColourId, Pal::silkLo);
+    for (auto* c : std::initializer_list<juce::Component*> { &emailBox, &keyBox, &subscribe, &trialButton, &unlockButton, &buyButton, &closeButton,
+                                                             &activateButton, &moveButton })
+        addAndMakeVisible (c);
+    activateButton.getProperties().set ("lit", true);
+    buyButton.getProperties().set ("lit", true);
+    trialButton.getProperties().set ("lit", true);
 
-juce::String uniqueExportStamp()
-{
-    const auto now = juce::Time::getCurrentTime();
-    return now.formatted ("%Y%m%d-%H%M%S") + "-" + juce::String (now.toMilliseconds());
-}
-}
-
-AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProcessor& p)
-    : AudioProcessorEditor (&p), audioProcessor (p)
-{
-    setLookAndFeel (&retro909LookAndFeel);
-    setSize (1180, 860);
-
-    addAndMakeVisible (generatorButton);
-    generatorAttachment = std::make_unique<ButtonAttachment> (audioProcessor.getApvts(), "generator", generatorButton);
-
-    barsBox.addItem ("1 Bar", 1);
-    barsBox.addItem ("2 Bars", 2);
-    barsBox.addItem ("4 Bars", 3);
-    barsBox.addItem ("8 Bars", 4);
-    addAndMakeVisible (barsBox);
-    barsAttachment = std::make_unique<ComboAttachment> (audioProcessor.getApvts(), "bars", barsBox);
-    barsBox.onChange = [this]
+    closeButton.onClick = [this] { setVisible (false); };
+    buyButton.onClick = []
     {
-        audioProcessor.applyCurrentStylePattern();
-        refreshSequencerLayout();
-        refreshStepButtons();
-        repaint();
+        juce::URL ("https://99hertz.com/autodrums?utm_source=plugin&utm_medium=autodrums&utm_campaign=upgrade").launchInDefaultBrowser();
     };
-
-    for (auto* slider : { &swingSlider, &densitySlider, &variationSlider, &outputSlider,
-                          &samplePitchSlider, &sampleLevelSlider, &attackSlider, &lengthSlider })
-        configureSlider (*slider);
-
-    swingSlider.setRange (0.0, 0.65, 0.01);
-    outputSlider.setTextValueSuffix (" dB");
-    samplePitchSlider.setRange (-24.0, 24.0, 1.0);
-    samplePitchSlider.setTextValueSuffix (" st");
-    samplePitchSlider.textFromValueFunction = [] (double value) { return juce::String ((int) std::round (value)) + " st"; };
-    sampleLevelSlider.setRange (-24.0, 12.0, 0.1);
-    sampleLevelSlider.setTextValueSuffix (" dB");
-    attackSlider.setRange (-100.0, 100.0, 1.0);
-    attackSlider.setTextValueSuffix (" %");
-    lengthSlider.setRange (5.0, 100.0, 1.0);
-    lengthSlider.setTextValueSuffix (" %");
-
-    addAndMakeVisible (swingSlider);
-    addAndMakeVisible (densitySlider);
-    addAndMakeVisible (variationSlider);
-    addAndMakeVisible (outputSlider);
-    addAndMakeVisible (samplePitchSlider);
-    addAndMakeVisible (sampleLevelSlider);
-    addAndMakeVisible (attackSlider);
-    addAndMakeVisible (lengthSlider);
-
-    densityAttachment = std::make_unique<SliderAttachment> (audioProcessor.getApvts(), "density", densitySlider);
-    variationAttachment = std::make_unique<SliderAttachment> (audioProcessor.getApvts(), "variation", variationSlider);
-    outputAttachment = std::make_unique<SliderAttachment> (audioProcessor.getApvts(), "output", outputSlider);
-
-    swingSlider.onValueChange = [this] { audioProcessor.setLaneSwing (selectedLane, (float) swingSlider.getValue()); repaint(); };
-    samplePitchSlider.onValueChange = [this] { audioProcessor.setLanePitch (selectedLane, (float) samplePitchSlider.getValue()); repaint(); };
-    sampleLevelSlider.onValueChange = [this] { audioProcessor.setLaneLevel (selectedLane, (float) sampleLevelSlider.getValue()); repaint(); };
-    attackSlider.onValueChange = [this] { audioProcessor.setLaneAttack (selectedLane, (float) attackSlider.getValue()); repaint(); };
-    lengthSlider.onValueChange = [this]
+    // UNLOCK: a trial key is saved at once; a pro key activates this computer first (needs the internet once).
+    unlockButton.onClick = [this]
     {
-        audioProcessor.setLaneDecay (selectedLane, (float) lengthSlider.getValue());
-        audioProcessor.setLaneRelease (selectedLane, 12.0f);
-        repaint();
+        busy = true; message = "ACTIVATING..."; messageIsError = false; refresh();
+        juce::Component::SafePointer<ProPanel> safe (this);
+        proc.licence.unlock (keyBox.getText(), [safe] (hz::LicenceInfo info, juce::String error)
+        {
+            if (safe == nullptr) return;
+            if (error.isEmpty() && info.unlocked()) safe->keyBox.clear();
+            safe->licenceResult (error, info.kind == hz::LicenceInfo::pro ? "UNLOCKED. THANK YOU!" : "TRIAL UNLOCKED");
+        });
     };
-
-    addAndMakeVisible (sequencerViewport);
-    sequencerViewport.setViewedComponent (&sequencerContent, false);
-    sequencerViewport.setScrollBarsShown (false, true);
-    sequencerViewport.setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::all);
-
-    for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
+    activateButton.onClick = [this]
     {
-        auto& laneButton = laneButtons[(size_t) lane];
-        auto& soloButton = soloButtons[(size_t) lane];
-        auto& muteButton = muteButtons[(size_t) lane];
-        sequencerContent.addAndMakeVisible (laneButton);
-        sequencerContent.addAndMakeVisible (soloButton);
-        sequencerContent.addAndMakeVisible (muteButton);
-        laneButton.setClickingTogglesState (false);
-        soloButton.setClickingTogglesState (false);
-        muteButton.setClickingTogglesState (false);
-        laneButton.onClick = [this, lane] { selectLane ((DrumLane) lane); };
-        soloButton.setButtonText ("S");
-        soloButton.onClick = [this, lane]
+        busy = true; message = "ACTIVATING..."; messageIsError = false; refresh();
+        juce::Component::SafePointer<ProPanel> safe (this);
+        proc.licence.activate ([safe] (hz::LicenceInfo, juce::String error)
         {
-            audioProcessor.toggleSoloLane (lane);
-            refreshLaneButtons();
-        };
-        muteButton.setButtonText ("M");
-        muteButton.onClick = [this, lane]
+            if (safe != nullptr) safe->licenceResult (error, "ACTIVATED. THANK YOU!");
+        });
+    };
+    moveButton.onClick = [this]
+    {
+        busy = true; message = "MOVING..."; messageIsError = false; refresh();
+        juce::Component::SafePointer<ProPanel> safe (this);
+        proc.licence.deactivate ([safe] (hz::LicenceInfo, juce::String error)
         {
-            audioProcessor.toggleMuteLane (lane);
-            refreshLaneButtons();
-        };
-
-        for (int step = 0; step < DrumEngine::maxSteps; ++step)
+            if (safe != nullptr) safe->licenceResult (error, "DONE. PASTE YOUR KEY ON THE OTHER COMPUTER");
+        });
+    };
+    trialButton.onClick = [this]
+    {
+        const auto email = emailBox.getText().trim();
+        if (! email.containsChar ('@') || ! email.fromFirstOccurrenceOf ("@", false, false).containsChar ('.'))
         {
-            auto& button = stepButtons[(size_t) lane][(size_t) step];
-            sequencerContent.addAndMakeVisible (button);
-            button.setButtonText ({});
-            button.setClickingTogglesState (false);
-            button.onClick = [this, lane, step]
+            message = "ENTER YOUR EMAIL TO START THE TRIAL"; messageIsError = true; refresh(); return;
+        }
+        busy = true; message = "STARTING YOUR TRIAL..."; messageIsError = false; refresh();
+        juce::Component::SafePointer<ProPanel> safe (this);
+        proc.licence.requestTrial (email, subscribe.getToggleState(), [safe] (hz::LicenceInfo info, juce::String error)
+        {
+            if (safe == nullptr) return;
+            safe->busy = false;
+            if (info.unlocked())
             {
-                audioProcessor.toggleStep ((DrumLane) lane, step);
-                refreshStepButtons();
-            };
+                safe->proc.setLicenceInfo (info);
+                safe->message = "EVERYTHING UNLOCKED FOR 7 DAYS. YOUR KEY IS ON ITS WAY BY EMAIL.";
+                safe->messageIsError = false;
+                if (safe->onLicenceChanged) safe->onLicenceChanged();
+            }
+            else { safe->message = error.toUpperCase(); safe->messageIsError = true; }
+            safe->refresh();
+        });
+    };
+}
+
+// After any licence request: re-read what's saved (the truth for this instance), then say how it went.
+void ProPanel::licenceResult (const juce::String& error, const juce::String& okMessage)
+{
+    busy = false;
+    proc.setLicenceInfo (proc.licence.check());
+    message = error.isNotEmpty() ? error.toUpperCase() : okMessage;
+    messageIsError = error.isNotEmpty();
+    if (onLicenceChanged) onLicenceChanged();
+    refresh();
+}
+
+void ProPanel::setMessage (const juce::String& text, bool isError)
+{
+    message = text; messageIsError = isError;
+    refresh();
+}
+
+
+
+void ProPanel::show (const juce::String& why)
+{
+    reason = why; message = {}; messageIsError = false;
+    refresh();
+    setVisible (true);
+    toFront (true);
+}
+
+juce::Rectangle<int> ProPanel::card() const { return getLocalBounds().withSizeKeepingCentre (620, 478); }
+
+void ProPanel::refresh()
+{
+    const auto k = proc.licenceInfo.kind;
+    const bool canTrial = k == hz::LicenceInfo::none || k == hz::LicenceInfo::invalid;
+    const bool isPro = k == hz::LicenceInfo::pro;
+    const bool needsAct = k == hz::LicenceInfo::needsActivation;
+    emailBox.setVisible (canTrial); subscribe.setVisible (canTrial); trialButton.setVisible (canTrial);
+    keyBox.setVisible (! isPro && ! needsAct); unlockButton.setVisible (! isPro && ! needsAct); buyButton.setVisible (! isPro && ! needsAct);
+    activateButton.setVisible (needsAct); moveButton.setVisible (isPro);
+    for (auto* b : { &trialButton, &unlockButton, &activateButton, &moveButton }) b->setEnabled (! busy);
+    getProperties().set ("hzMessage", message);
+    trialButton.setButtonText (busy ? "STARTING..." : "START 7-DAY FREE TRIAL");
+    resized();
+    repaint();
+}
+
+void ProPanel::resized()
+{
+    const auto c = card();
+    const int x = c.getX() + 36, w = c.getWidth() - 72;
+    emailBox.setBounds (x, c.getY() + 244, w - 232, 38);
+    trialButton.setBounds (x + w - 220, c.getY() + 240, 220, 46);
+    subscribe.setBounds (x - 4, c.getY() + 286, 260, 24);
+    keyBox.setBounds (x, c.getY() + 342, w - 232, 38);
+    unlockButton.setBounds (x + w - 220, c.getY() + 338, 220, 46);
+    buyButton.setBounds (x, c.getBottom() - 62, 220, 46);
+    closeButton.setBounds (x + w - 120, c.getBottom() - 62, 120, 46);
+    activateButton.setBounds (x, c.getY() + 240, 280, 46);
+    moveButton.setBounds (x, c.getBottom() - 62, 270, 46);
+}
+
+void ProPanel::mouseDown (const juce::MouseEvent& e)
+{
+    if (! card().contains (e.getPosition())) setVisible (false);
+}
+
+void ProPanel::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colours::black.withAlpha (0.62f));
+    const auto c = card().toFloat();
+    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    g.fillRoundedRectangle (c.translated (0, 8.0f).expanded (4.0f), 12.0f);
+    g.setGradientFill (juce::ColourGradient (Pal::panelTop.brighter (0.04f), 0, c.getY(), Pal::panelBot, 0, c.getBottom(), false));
+    g.fillRoundedRectangle (c, 10.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.12f));
+    g.drawRoundedRectangle (c.reduced (0.5f), 10.0f, 1.0f);
+
+    const float x = c.getX() + 36.0f, w = c.getWidth() - 72.0f;
+    g.setFont (Fonts::silkSemi (12.0f, 0.34f));
+    g.setColour (juce::Colour (0xffa9adb3));
+    g.drawText ("99HERTZ", juce::Rectangle<float> (x, c.getY() + 24.0f, w, 14.0f), juce::Justification::centredLeft);
+    const auto titleFont = Fonts::silkBold (28.0f, 0.06f);
+    g.setFont (titleFont);
+    g.setColour (Pal::silk);
+    g.drawText ("AUTODRUMS", juce::Rectangle<float> (x, c.getY() + 38.0f, w, 34.0f), juce::Justification::centredLeft);
+    if (! proc.licenceInfo.isProKey())
+    {
+        g.setColour (Pal::accent);
+        g.drawText ("UPGRADE", juce::Rectangle<float> (x + textWidth (titleFont, "AUTODRUMS") + 9.0f, c.getY() + 38.0f, 160.0f, 34.0f), juce::Justification::centredLeft);
+    }
+
+    const auto k = proc.licenceInfo.kind;
+    juce::String sub = reason;
+    if (k == hz::LicenceInfo::trial)             sub = "TRIAL: " + proc.licenceInfo.daysLeftText();
+    else if (k == hz::LicenceInfo::trialExpired) sub = "YOUR FREE TRIAL HAS ENDED";
+    else if (proc.licenceInfo.isProKey())        sub = proc.licenceInfo.licensedText();
+    else if (sub.isEmpty())                      sub = "TRY EVERYTHING FREE FOR 7 DAYS";
+    g.setFont (Fonts::led (14.0f, 0.08f));
+    glowText (g, sub, { x, c.getY() + 78.0f, w, 18.0f }, juce::Justification::centredLeft, k == hz::LicenceInfo::trialExpired ? Pal::warn : Pal::accent);
+
+    g.setFont (Fonts::silkMed (16.0f, 0.03f));
+    for (int i = 0; i < ad::numUpgradeLines; ++i)
+    {
+        const float y = c.getY() + 106.0f + i * 22.0f;
+        g.setColour (Pal::accent);
+        g.fillEllipse (x + 1.0f, y + 7.0f, 6.0f, 6.0f);
+        g.setColour (Pal::silk);
+        g.drawText (ad::upgradeLines[i], juce::Rectangle<float> (x + 16.0f, y, w - 16.0f, 20.0f), juce::Justification::centredLeft);
+    }
+
+    g.setFont (Fonts::silkSemi (12.5f, 0.16f));
+    g.setColour (Pal::silkMid);
+    if (k == hz::LicenceInfo::none || k == hz::LicenceInfo::invalid)
+        g.drawText ("NO CARD NEEDED. AFTER 7 DAYS IT GOES BACK TO FREE.", juce::Rectangle<float> (x, c.getY() + 222.0f, w, 14.0f), juce::Justification::centredLeft);
+    if (k == hz::LicenceInfo::needsActivation)
+        g.drawText ("YOUR KEY IS SAVED. ONE CLICK TO ACTIVATE THIS COMPUTER.", juce::Rectangle<float> (x, c.getY() + 222.0f, w, 14.0f), juce::Justification::centredLeft);
+    if (! proc.licenceInfo.isProKey())
+        g.drawText ("ALREADY UPGRADED? PASTE YOUR KEY", juce::Rectangle<float> (x, c.getY() + 324.0f, w, 14.0f), juce::Justification::centredLeft);
+
+    if (message.isNotEmpty())
+    {
+        const bool longMsg = message.length() > 70;   // e.g. the server's "already in use on <computer>" message
+        g.setFont (Fonts::led (longMsg ? 11.5f : 13.0f, 0.04f));
+        g.setColour (messageIsError ? Pal::warn : Pal::accent);
+        g.drawFittedText (message, juce::Rectangle<int> ((int) x, (int) c.getBottom() - (longMsg ? 93 : 86), (int) w, longMsg ? 30 : 18),
+                          juce::Justification::centredLeft, longMsg ? 2 : 1);
+    }
+}
+
+
+// ── Lane grid ────────────────────────────────────────────────────────────────
+LaneGrid::LaneGrid (AutoDrumsAudioProcessorEditor& e) : ed (e) {}
+
+juce::Rectangle<float> LaneGrid::cellRect (int row, int step) const
+{
+    const float x = (float) nameW + step * cellW - (float) scrollX;
+    return { x + 1.0f, (float) (headerH + row * rowH) + 2.0f, cellW - 2.0f, (float) rowH - 4.0f };
+}
+
+void LaneGrid::paint (juce::Graphics& g)
+{
+    auto& p = ed.proc;
+    const int steps = bars * DrumEngine::stepsPerBar;
+    const bool unlocked = p.unlocked.load();
+
+    // grid (clipped right of the names)
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (nameW, 0, getWidth() - nameW, getHeight());
+        g.setFont (Fonts::silkSemi (11.0f, 0.2f));
+        for (int b = 0; b < bars; ++b)
+        {
+            const float x = nameW + b * DrumEngine::stepsPerBar * cellW - scrollX;
+            g.setColour (Pal::silkLo);
+            g.drawText ("BAR " + juce::String (b + 1), juce::Rectangle<float> (x + 2.0f, 0.0f, 80.0f, (float) headerH - 4.0f), juce::Justification::centredLeft);
+            if (b > 0) { g.setColour (Pal::accent.withAlpha (0.35f)); g.fillRect (x - 1.0f, (float) headerH, 1.5f, (float) lanes.size() * rowH); }
+        }
+        for (int r = 0; r < (int) lanes.size(); ++r)
+        {
+            const auto lane = lanes[(size_t) r];
+            const bool locked = p.laneLocked (lane);
+            for (int s = 0; s < steps; ++s)
+            {
+                auto c = cellRect (r, s);
+                if (c.getRight() < nameW || c.getX() > getWidth()) continue;
+                const auto st = p.getStep (lane, s);
+                const bool beat = (s / 4) % 2 == 0;
+                g.setColour (s == playStep ? juce::Colour (0xff3b3d42) : (beat ? Pal::cellBeat : Pal::cell));
+                g.fillRoundedRectangle (c, 3.0f);
+                if (st.active)
+                {
+                    const auto col = locked ? Pal::silkLo : Pal::accent;
+                    if (s == playStep && ! locked)
+                    {   // the hit playing right now lights up
+                        g.setColour (col.withAlpha (0.35f));
+                        g.fillRoundedRectangle (c.expanded (2.0f), 4.0f);
+                        g.setColour (col.brighter (0.6f));
+                        g.fillRoundedRectangle (c.reduced (1.0f), 2.5f);
+                    }
+                    else
+                    {
+                        g.setColour (col.withAlpha (0.35f + 0.65f * st.velocity));
+                        g.fillRoundedRectangle (c.reduced (2.0f), 2.5f);
+                    }
+                }
+                g.setColour (juce::Colours::black.withAlpha (0.6f));
+                g.drawRoundedRectangle (c, 3.0f, 1.0f);
+            }
+            if (locked)
+            {
+                g.setColour (Pal::panelBot.withAlpha (0.45f));
+                g.fillRect ((float) nameW, (float) (headerH + r * rowH), (float) getWidth() - nameW, (float) rowH);
+            }
         }
     }
 
-    addAndMakeVisible (loadButton);
-    loadButton.onClick = [this] { openSampleChooser(); };
-
-    addAndMakeVisible (randomButton);
-    randomButton.onClick = [this]
+    // names, keep dot, S / M
+    for (int r = 0; r < (int) lanes.size(); ++r)
     {
-        audioProcessor.randomizeMovementPattern();
-        refreshStepButtons();
-        repaint();
+        const auto lane = lanes[(size_t) r];
+        const int y = headerH + r * rowH;
+        const bool sel = lane == ed.getSelectedLane();
+        const bool locked = p.laneLocked (lane);
+        auto row = juce::Rectangle<float> (0.0f, (float) y + 2.0f, (float) nameW - 6.0f, (float) rowH - 4.0f);
+        g.setColour (sel ? Pal::accent.withAlpha (0.14f) : juce::Colour (0xff1b1c1f));
+        g.fillRoundedRectangle (row, 4.0f);
+        if (sel) { g.setColour (Pal::accent); g.fillRoundedRectangle (row.withWidth (3.0f), 1.5f); }
+        if (r == dropRow) { g.setColour (Pal::accent); g.drawRoundedRectangle (row, 4.0f, 1.5f); }
+        // keep (SHUFFLE KIT lock) dot
+        const bool kept = p.isLaneKept ((int) lane);
+        g.setColour (kept ? Pal::accent : Pal::lampOff);
+        g.fillEllipse (row.getX() + 9.0f, row.getCentreY() - 3.5f, 7.0f, 7.0f);
+        g.setFont (Fonts::silkSemi (rowH > 30 ? 20.0f : 14.0f, 0.12f));
+        g.setColour (locked ? Pal::silkLo : (sel ? Pal::silk : Pal::silkMid));
+        g.drawFittedText (AutoDrumsAudioProcessor::laneName (lane).toUpperCase(), row.withTrimmedLeft (24.0f).withWidth (rowH > 30 ? 96.0f : 84.0f).toNearestInt(),
+                          juce::Justification::centredLeft, 1, 0.7f);
+        if (locked) padlock (g, { row.getX() + 100.0f, row.getY() + 5.0f, 9.0f, 11.0f }, Pal::silkLo);
+        auto key = [&] (const char* t, float x, bool on, juce::Colour col)
+        {
+            auto k = juce::Rectangle<float> (x, row.getY() + 3.0f, 20.0f, row.getHeight() - 6.0f);
+            g.setColour (on ? col.withAlpha (0.25f) : juce::Colour (0xff2a2b2f));
+            g.fillRoundedRectangle (k, 3.0f);
+            g.setColour (on ? col : Pal::silkLo);
+            g.setFont (Fonts::silkBold (12.0f, 0.0f));
+            g.drawText (t, k, juce::Justification::centred);
+        };
+        // dice: a new roll for this lane only
+        {
+            auto k = juce::Rectangle<float> (row.getRight() - 69.0f, row.getY() + 3.0f, 20.0f, row.getHeight() - 6.0f);
+            g.setColour (juce::Colour (0xff2a2b2f));
+            g.fillRoundedRectangle (k, 3.0f);
+            g.setColour (Pal::silkMid);
+            auto d = k.withSizeKeepingCentre (11.0f, 11.0f);
+            g.drawRoundedRectangle (d, 2.0f, 1.0f);
+            for (auto pt : { juce::Point<float> (0.28f, 0.28f), { 0.72f, 0.72f }, { 0.5f, 0.5f } })
+                g.fillEllipse (d.getX() + d.getWidth() * pt.x - 1.2f, d.getY() + d.getHeight() * pt.y - 1.2f, 2.4f, 2.4f);
+        }
+        key ("S", row.getRight() - 46.0f, p.isLaneSoloed ((int) lane), Pal::accent);
+        key ("M", row.getRight() - 23.0f, p.isLaneMuted ((int) lane), Pal::warn);
+    }
+}
+
+void LaneGrid::mouseDown (const juce::MouseEvent& e)
+{
+    const int r = rowAt (e.y);
+    if (r < 0) return;
+    const auto lane = lanes[(size_t) r];
+    auto& p = ed.proc;
+    if (e.x < nameW)
+    {
+        const float right = (float) nameW - 6.0f;
+        if (e.x >= right - 46 && e.x < right - 26) { p.toggleSoloLane ((int) lane); repaint(); return; }
+        if (e.x >= right - 23 && e.x < right - 3)  { p.toggleMuteLane ((int) lane); repaint(); return; }
+        if (e.x >= right - 69 && e.x < right - 49)
+        {
+            if (p.laneLocked (lane)) { ed.openPro ("RIM, SHAKER AND TOM ARE IN THE UPGRADE"); return; }
+            p.rollLane (lane); ed.laneChanged(); return;
+        }
+        if (e.x < 22) { p.toggleKeepLane ((int) lane); repaint(); return; }
+        ed.selectLane (lane);
+        if (p.laneLocked (lane)) ed.openPro ("RIM, SHAKER AND TOM ARE IN THE UPGRADE");
+        return;
+    }
+    const int step = (int) ((e.x - nameW + scrollX) / cellW);
+    if (step < 0 || step >= bars * DrumEngine::stepsPerBar) return;
+    if (p.laneLocked (lane)) { ed.openPro ("RIM, SHAKER AND TOM ARE IN THE UPGRADE"); return; }
+    if (lane != ed.getSelectedLane()) ed.selectLane (lane);
+    paintRow = r;
+    paintValue = ! p.getStep (lane, step).active;
+    p.setStep (lane, step, paintValue);
+    repaint();
+}
+
+void LaneGrid::mouseDrag (const juce::MouseEvent& e)
+{
+    if (paintRow < 0 || e.x < nameW) return;
+    const int step = (int) ((e.x - nameW + scrollX) / cellW);
+    if (step < 0 || step >= bars * DrumEngine::stepsPerBar) return;
+    ed.proc.setStep (lanes[(size_t) paintRow], step, paintValue);
+    repaint();
+}
+
+void LaneGrid::itemDropped (const SourceDetails& d)
+{
+    const int r = rowAt (d.localPosition.y);
+    dropRow = -1;
+    if (r >= 0)
+    {
+        const auto path = d.description.toString().fromFirstOccurrenceOf ("adfile:", false, false);
+        ed.loadIntoLane (lanes[(size_t) r], juce::File (path));
+    }
+    repaint();
+}
+
+// ── Drag keys ────────────────────────────────────────────────────────────────
+void DragKey::mouseDrag (const juce::MouseEvent& e)
+{
+    juce::TextButton::mouseDrag (e);
+    if (dragged || e.getDistanceFromDragStart() < 7 || makeFiles == nullptr) return;
+    if (allowed && ! allowed()) return;
+    dragged = true;
+    const auto files = makeFiles();
+    if (! files.isEmpty()) juce::DragAndDropContainer::performExternalDragDropOfFiles (files, false, this);
+}
+
+// ── Editor ───────────────────────────────────────────────────────────────────
+static constexpr int W = 1240, H = 800, padX = 44;
+static constexpr int mainY = 122, mainH = 438, gridW = 756, finderX = 820;
+static constexpr int gridY = 166;
+
+AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProcessor& p)
+    : AudioProcessorEditor (&p), proc (p), finder (p), grid (*this), proPanel (p), presetPanel (*this)
+{
+    laf.reset (new HardwareLookAndFeel());
+    setLookAndFeel (laf.get());
+    auto& apvts = proc.getApvts();
+
+    runAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "generator", runButton);
+    runButton.setClickingTogglesState (true);
+    runButton.setTooltip ("Play the pattern with the host (off = silent)");
+    for (auto* b : { &runButton, &prevStyle, &nextStyle, &fillsButton, &presetsButton, &randomButton, &mutateButton, &undoButton,
+                     &redoButton, &historyButton, &keepButton, &soundsButton, &addLaneButton, &loadButton })
+        addAndMakeVisible (b);
+    addAndMakeVisible (styleScreen);
+    auto stepStyle = [this] (int dir)
+    {
+        const bool u = proc.unlocked.load();
+        int st = proc.currentStyleIndex();
+        for (int k = 0; k < styles::numStyles(); ++k)
+        {
+            st = (st + dir + styles::numStyles()) % styles::numStyles();
+            if (ad::gate::style (st, u)) { proc.setStyleIndex (st); laneChanged(); return; }
+        }
+    };
+    prevStyle.onClick = [stepStyle] { stepStyle (-1); };
+    nextStyle.onClick = [stepStyle] { stepStyle (1); };
+    prevStyle.setTooltip ("Previous style"); nextStyle.setTooltip ("Next style");
+    styleScreen.setTooltip ("Pick a style (resets the pattern to its starting groove; UNDO brings yours back)");
+    styleScreen.onClick = [this] { openStyleMenu(); };
+    fillsButton.setTooltip ("FILLS: off, every 4 bars, every 8 bars, or AUTO (bar 4 small, bar 8 big). Press RANDOM to hear it.");
+    fillsButton.onClick = [this]
+    {
+        auto* prm = proc.getApvts().getParameter ("fills");
+        const int f = ((int) std::lround (proc.getApvts().getRawParameterValue ("fills")->load()) + 1) % styles::numFillModes;
+        prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 ((float) f)); prm->endChangeGesture();
+        proc.applyCurrentStylePattern();
+        laneChanged();
+    };
+    presetsButton.setTooltip ("Starting points for every style. The dice vary them.");
+    presetsButton.onClick = [this] { openPresets(); };
+    for (int i = 0; i < 4; ++i)
+    {
+        addAndMakeVisible (barButtons[(size_t) i]);
+        barButtons[(size_t) i].onClick = [this, i]
+        {
+            auto* prm = proc.getApvts().getParameter ("bars");
+            prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 ((float) i)); prm->endChangeGesture();
+            proc.applyCurrentStylePattern();
+            refreshLanes();
+            laneChanged();
+        };
+    }
+    randomButton.setTooltip ("A new roll of this style. Locked lanes (the dot by a lane name) and the sounds stay.");
+    randomButton.onClick = [this] { proc.randomizeMovementPattern(); laneChanged(); };
+    mutateButton.setTooltip ("A few small changes to the pattern you have (never the anchors or locked lanes)");
+    mutateButton.onClick = [this] { proc.mutatePattern(); laneChanged(); };
+    undoButton.setTooltip ("Back to the pattern before");
+    undoButton.onClick = [this] { if (proc.undo()) laneChanged(); };
+    redoButton.setTooltip ("Forward again");
+    redoButton.onClick = [this] { if (proc.redo()) laneChanged(); };
+    historyButton.setTooltip ("Your last 20 patterns and the ones you kept");
+    historyButton.onClick = [this] { openHistoryMenu(); };
+    keepButton.setTooltip ("Keep this pattern: it shows under KEPT in HISTORY, in every session");
+    keepButton.onClick = [this] { proc.saveFavourite(); };
+    soundsButton.setTooltip ("New sounds for every unlocked lane from DRUM FINDER (the pattern stays)");
+    soundsButton.onClick = [this]
+    {
+        if (! ad::gate::randomSounds (proc.unlocked.load())) { openPro ("RANDOM SOUNDS IS AN UPGRADE FEATURE"); return; }
+        juce::Random rng;
+        proc.randomSounds (rng);
+        laneChanged();
+    };
+    viewButton.setTooltip ("The pattern full size (for videos). Press again to go back.");
+    viewButton.onClick = [this] { setBigView (! bigView); };
+    addAndMakeVisible (viewButton);
+    addLaneButton.setTooltip ("Show another extra lane");
+    addLaneButton.onClick = [this] { extraLanes = (extraLanes + 1) % 5; refreshLanes(); };
+    loadButton.setTooltip ("Load a WAV / AIFF into this lane (or drop one on the lane)");
+    loadButton.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Load " + AutoDrumsAudioProcessor::laneName (selectedLane) + " sample",
+                                                       juce::File::getSpecialLocation (juce::File::userDesktopDirectory), "*.wav;*.aif;*.aiff;*.flac");
+        juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [safe] (const juce::FileChooser& fc) { if (safe != nullptr && fc.getResult().existsAsFile()) safe->loadIntoLane (safe->selectedLane, fc.getResult()); });
     };
 
-    addAndMakeVisible (addButton);
-    addButton.onClick = [this]
+    for (auto* s : { &amountKnob, &densityKnob, &variationKnob, &outputKnob, &swingKnob, &pitchKnob, &levelKnob, &attackKnob, &lengthKnob })
     {
-        visibleLaneCount = juce::jmin (DrumEngine::laneCount, visibleLaneCount + 1);
-        selectLane ((DrumLane) (visibleLaneCount - 1));
-        audioProcessor.toggleStep (selectedLane, 7);
-        refreshSequencerLayout();
-        refreshStepButtons();
-    };
+        configureKnob (*s);
+        addAndMakeVisible (s);
+    }
+    amountAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "amount", amountKnob);
+    amountKnob.setTooltip ("How wild RANDOM and MUTATE get: subtle to wild");
+    densityKnob.setTooltip ("How many hits: only the anchors at 0, everything the style allows at 100");
+    variationKnob.setTooltip ("How different each bar is from the others");
+    densityAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "density", densityKnob);
+    variationAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "variation", variationKnob);
+    outputAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "output", outputKnob);
+    outputKnob.setTextValueSuffix (" dB");
+    swingKnob.setRange (0.0, 0.65, 0.01);
+    pitchKnob.setRange (-24.0, 24.0, 1.0);  pitchKnob.setTextValueSuffix (" st");
+    levelKnob.setRange (-24.0, 12.0, 0.1);  levelKnob.setTextValueSuffix (" dB");
+    attackKnob.setRange (-100.0, 100.0, 1.0); attackKnob.setTextValueSuffix (" %");
+    lengthKnob.setRange (5.0, 100.0, 1.0);  lengthKnob.setTextValueSuffix (" %");
+    swingKnob.onValueChange  = [this] { proc.setLaneSwing (selectedLane, (float) swingKnob.getValue()); };
+    pitchKnob.onValueChange  = [this] { proc.setLanePitch (selectedLane, (float) pitchKnob.getValue()); repaint (waveArea); };
+    levelKnob.onValueChange  = [this] { proc.setLaneLevel (selectedLane, (float) levelKnob.getValue()); repaint (waveArea); };
+    attackKnob.onValueChange = [this] { proc.setLaneAttack (selectedLane, (float) attackKnob.getValue()); repaint (waveArea); };
+    lengthKnob.onValueChange = [this] { proc.setLaneDecay (selectedLane, (float) lengthKnob.getValue()); proc.setLaneRelease (selectedLane, 12.0f); repaint (waveArea); };
 
-    addAndMakeVisible (libraryButton);
-    libraryButton.onClick = [this] { openLibraryMenu(); };
-
-    addAndMakeVisible (libraryBrowser);
-    libraryBrowser.setVisible (false);
-    libraryBrowser.onClose = [this] { libraryBrowser.setVisible (false); };
-    libraryBrowser.onFactory = [this]
+    auto desktop = [this] (const juce::String& what, const juce::String& ext) { return stampFile (what, ext); };
+    midiKey.setTooltip ("Drag the pattern into your DAW as MIDI (click: save to the Desktop)");
+    midiKey.makeFiles = [this, desktop] { auto f = desktop ("Pattern", ".mid"); return proc.exportMidiPattern (f) ? juce::StringArray { f.getFullPathName() } : juce::StringArray(); };
+    audioKey.setTooltip ("Drag the beat into your DAW as a WAV loop (click: save to the Desktop)");
+    audioKey.makeFiles = [this, desktop] { auto f = desktop ("Loop", ".wav"); return proc.exportAudioLoop (f) ? juce::StringArray { f.getFullPathName() } : juce::StringArray(); };
+    audioKey.allowed = [this] { if (ad::gate::loopDrag (proc.unlocked.load())) return true; openPro ("AUDIO DRAG-OUT IS AN UPGRADE FEATURE"); return false; };
+    stemsKey.setTooltip ("Drag every lane out as its own WAV");
+    stemsKey.makeFiles = [this]
     {
-        audioProcessor.applyCurrentStylePattern();
-        refreshAfterTemplateLoad();
-        libraryBrowser.setVisible (false);
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrums/StemExports")
+                           .getChildFile (juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S"));
+        return proc.exportAudioStems (dir);
     };
-    libraryBrowser.onImport = [this]
+    kitKey.setTooltip ("Drag out the kit: every lane's one-shot, named, plus the loop");
+    kitKey.makeFiles = [this]
     {
-        libraryBrowser.setVisible (false);
-        openImportChooser();
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrums/KitExports")
+                           .getChildFile ("AutoDrums Kit " + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S"));
+        return proc.exportKit (dir);
     };
-    libraryBrowser.onPreset = [this] (const juce::File& file)
+    kitKey.allowed = [this] { if (ad::gate::kitDrag (proc.unlocked.load())) return true; openPro ("KIT DRAG-OUT IS AN UPGRADE FEATURE"); return false; };
+    midiKey.onClick = [this] { midiKey.makeFiles(); };
+    audioKey.onClick = [this] { if (audioKey.allowed()) audioKey.makeFiles(); };
+    stemsKey.onClick = [this]
     {
-        if (audioProcessor.importTemplatePackage (file))
-            refreshAfterTemplateLoad();
-
-        libraryBrowser.setVisible (false);
+        proc.exportAudioStems (juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                                 .getChildFile ("AutoDrums Stems " + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S")));
     };
-
-    addAndMakeVisible (importButton);
-    importButton.onClick = [this] { openImportChooser(); };
-
-#if JucePlugin_Build_Standalone
-    addAndMakeVisible (savePackageButton);
-    savePackageButton.onClick = [this] { openSavePackageChooser(); };
-#endif
-
-    addAndMakeVisible (exportMidiButton);
-    exportMidiButton.onClick = [this] { exportMidiToDesktop(); };
-    exportMidiButton.createExportFiles = [this]
+    kitKey.onClick = [this]
     {
-        const auto file = createMidiExportFile();
-        return file.existsAsFile() ? juce::StringArray { file.getFullPathName() } : juce::StringArray {};
+        if (! kitKey.allowed()) return;
+        proc.exportKit (juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                          .getChildFile ("AutoDrums Kit " + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S")));
     };
+    for (auto* k : { &midiKey, &audioKey, &stemsKey, &kitKey }) addAndMakeVisible (k);
 
-    addAndMakeVisible (exportAudioButton);
-    exportAudioButton.onClick = [this] { exportAudioToDesktop(); };
-    exportAudioButton.createExportFiles = [this]
-    {
-        const auto file = createAudioExportFile();
-        return file.existsAsFile() ? juce::StringArray { file.getFullPathName() } : juce::StringArray {};
-    };
+    addAndMakeVisible (grid);
+    addAndMakeVisible (gridScroll);
+    gridScroll.setAutoHide (true);
+    gridScroll.setColour (juce::ScrollBar::thumbColourId, Pal::lampOff);
 
-    addAndMakeVisible (exportStemsButton);
-    exportStemsButton.onClick = [this] { exportStemsToDesktop(); };
-    exportStemsButton.createExportFiles = [this] { return createAudioStemExportFiles(); };
+    addAndMakeVisible (finder);
+    finder.onLocked = [this] (const juce::String& why) { openPro (why); };
+    finder.onSampleLoaded = [this] { laneChanged(); };
 
-    syncSampleControlsFromLane();
-    refreshSequencerLayout();
-    refreshLaneButtons();
-    refreshStepButtons();
+    licenceButton.getProperties().set ("pill", true);
+    licenceButton.onClick = [this] { openPro ({}); };
+    addAndMakeVisible (licenceButton);
+    proPanel.onLicenceChanged = [this] { updateLocks(); finder.refresh(); repaint(); };
+    addChildComponent (proPanel);
+    addChildComponent (presetPanel);
+
+    setSize (W, H);
+    refreshLanes();
+    selectLane (DrumLane::kick);
+    updateLocks();
+    startTimerHz (30);
 }
 
 AutoDrumsAudioProcessorEditor::~AutoDrumsAudioProcessorEditor()
 {
+    stopTimer();
     setLookAndFeel (nullptr);
 }
 
-void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
+void AutoDrumsAudioProcessorEditor::configureKnob (juce::Slider& s)
 {
-    g.fillAll (Pal::cream);
+    s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 16);
+    s.setColour (juce::Slider::textBoxTextColourId, Pal::silkMid);
+    s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    s.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+    s.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+}
 
-    g.setColour (Pal::charcoal);
-    g.fillRect (0, 0, getWidth(), 10);
-    g.fillRect (0, getHeight() - 10, getWidth(), 10);
+juce::File AutoDrumsAudioProcessorEditor::stampFile (const juce::String& what, const juce::String& ext) const
+{
+    const auto now = juce::Time::getCurrentTime();
+    return juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+             .getChildFile ("AutoDrums " + proc.getSoloLabel() + " " + what + " " + now.formatted ("%Y%m%d-%H%M%S") + "-"
+                            + juce::String (now.toMilliseconds() % 1000) + ext);
+}
 
-    g.setColour (Pal::panel);
-    g.fillRect (20, 20, getWidth() - 40, 176);
-    g.setColour (Pal::charcoal);
-    g.drawRect (20, 20, getWidth() - 40, 176, 2);
-    g.setColour (juce::Colours::white.withAlpha (0.05f));
-    g.drawHorizontalLine (22, 22.0f, (float) getWidth() - 22.0f);
-
-    drawProductLogo (g, { 36, 33, 250, 36 });
-
-    g.setFont (juce::FontOptions (11.0f));
-    g.setColour (Pal::muted);
-    g.drawText ("v1.0  |  99Hertz", 36, 36, getWidth() - 72, 22, juce::Justification::centredRight);
-
-    g.setColour (Pal::orange);
-    g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-    g.drawText ("HOUSE DRUM GENERATOR", 38, 72, 280, 20, juce::Justification::centredLeft);
-
-    g.setColour (Pal::muted);
-    g.setFont (juce::FontOptions (12.0f));
-    g.drawText ("Drop WAV/AIFF onto a selected lane. Export MIDI or audio to Logic from the buttons.", 38, 98, 520, 20, juce::Justification::centredLeft);
-
-    auto label = [&] (const juce::String& text, juce::Rectangle<int> area, juce::Colour colour)
+void AutoDrumsAudioProcessorEditor::refreshLanes()
+{
+    grid.lanes.clear();
+    for (auto l : AutoDrumsAudioProcessor::displayLanes())
     {
-        g.setColour (colour);
-        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-        g.drawText (text, area, juce::Justification::centred);
-    };
-
-    auto sliderLabel = [&] (const juce::String& text, const juce::Slider& slider, juce::Colour colour)
-    {
-        label (text, slider.getBounds().withHeight (16).translated (0, -18), colour);
-    };
-
-    sliderLabel ("Density", densitySlider, Pal::ink);
-    sliderLabel ("Variation", variationSlider, Pal::ink);
-    sliderLabel ("Output", outputSlider, Pal::ink);
-
-    g.setColour (Pal::charcoal);
-    g.fillRect (20, 224, getWidth() - 40, 436);
-    g.setColour (Pal::panel);
-    g.fillRect (24, 228, getWidth() - 48, 428);
-    g.setColour (Pal::charcoal);
-    g.drawRect (20, 224, getWidth() - 40, 436, 2);
-
-    g.setColour (Pal::plastic);
-    g.fillRect (20, 682, getWidth() - 40, 142);
-    g.setColour (Pal::charcoal);
-    g.drawRect (20, 682, getWidth() - 40, 142, 2);
-
-    g.setColour (Pal::ink);
-    g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-    g.drawText (laneName (selectedLane), 40, 696, 180, 24, juce::Justification::centredLeft);
-
-    g.setFont (juce::FontOptions (14.0f));
-    g.setColour (Pal::ink);
-    g.drawText (audioProcessor.getLoadedSampleName (selectedLane), 40, 724, getWidth() - 260, 22, juce::Justification::centredLeft);
-    g.setColour (Pal::muted);
-    g.drawText ("Detected key: " + audioProcessor.getLoadedSampleKey (selectedLane),
-                40, 748, getWidth() - 260, 22, juce::Justification::centredLeft);
-
-    auto wave = juce::Rectangle<int> (300, 704, 330, 78);
-    g.setColour (Pal::charcoal);
-    g.fillRect (wave);
-    g.setColour (Pal::charcoal);
-    g.drawRect (wave, 1);
-
-    const auto rawPeaks = audioProcessor.getRawWaveformPeaks (selectedLane, wave.getWidth());
-    const auto peaks = audioProcessor.getWaveformPeaks (selectedLane, wave.getWidth());
-    const auto midY = wave.getCentreY();
-
-    g.setColour (Pal::muted.withAlpha (0.36f));
-    for (int x = 0; x < wave.getWidth(); ++x)
-    {
-        const auto p = rawPeaks[(size_t) x];
-        const auto h = juce::jmax (1.0f, p * (float) wave.getHeight() * 0.45f);
-        g.drawVerticalLine (wave.getX() + x, (float) midY - h, (float) midY + h);
+        const bool extra = l == DrumLane::extra1 || l == DrumLane::extra2 || l == DrumLane::extra3 || l == DrumLane::extra4;
+        const int extraIndex = (int) l - (int) DrumLane::extra1;
+        if (! extra || extraIndex < extraLanes || proc.getEngine().laneHasActiveSteps (l)) grid.lanes.push_back (l);
     }
+    grid.bars = proc.currentBars();
+    layoutGrid();
+    const int gw = grid.getWidth();
+    const float avail = (float) (gw - LaneGrid::nameW - 4);
+    grid.cellW = juce::jmax (17.0f, avail / (float) (juce::jmin (bigView ? 1 : 2, grid.bars) * DrumEngine::stepsPerBar));
+    if (bigView) grid.rowH = juce::jlimit (25, 52, (grid.getHeight() - LaneGrid::headerH - 4) / juce::jmax (1, (int) grid.lanes.size()));
+    else grid.rowH = 25;
+    const int contentW = grid.contentWidth();
+    gridScroll.setRangeLimits (0.0, (double) juce::jmax (gw, contentW));
+    gridScroll.setCurrentRange ((double) grid.scrollX, (double) gw);
+    gridScroll.setVisible (contentW > gw);
+    if (contentW <= gw) grid.scrollX = 0;
+    grid.repaint();
+}
 
-    g.setColour (Pal::orange.withAlpha (0.94f));
-    for (int x = 0; x < wave.getWidth(); ++x)
+void AutoDrumsAudioProcessorEditor::layoutGrid()
+{
+    if (bigView)
     {
-        const auto p = peaks[(size_t) x];
-        if (p > 0.0005f)
-        {
-            const auto h = p * (float) wave.getHeight() * 0.45f;
-            g.drawVerticalLine (wave.getX() + x, (float) midY - h, (float) midY + h);
-        }
+        grid.setBounds (padX, gridY, W - 2 * padX, H - gridY - 70);
+        gridScroll.setBounds (padX + LaneGrid::nameW, H - 64, W - 2 * padX - LaneGrid::nameW, 8);
     }
-
-    sliderLabel ("Swing", swingSlider, Pal::ink);
-    sliderLabel ("Pitch", samplePitchSlider, Pal::ink);
-    sliderLabel ("Level", sampleLevelSlider, Pal::ink);
-    sliderLabel ("Attack", attackSlider, Pal::ink);
-    sliderLabel ("Length", lengthSlider, Pal::ink);
-}
-
-void AutoDrumsAudioProcessorEditor::resized()
-{
-    auto actions = juce::Rectangle<int> (360, 56, getWidth() - 410, 32);
-    generatorButton.setBounds (actions.removeFromLeft (70));
-    actions.removeFromLeft (8);
-    barsBox.setBounds (actions.removeFromLeft (80));
-    actions.removeFromLeft (8);
-    randomButton.setBounds (actions.removeFromLeft (84));
-    actions.removeFromLeft (8);
-    addButton.setBounds (actions.removeFromLeft (40));
-    actions.removeFromLeft (8);
-    libraryButton.setBounds (actions.removeFromLeft (74));
-    actions.removeFromLeft (8);
-    importButton.setBounds (actions.removeFromLeft (74));
-    actions.removeFromLeft (8);
-#if JucePlugin_Build_Standalone
-    savePackageButton.setBounds (actions.removeFromLeft (64));
-    actions.removeFromLeft (8);
-#endif
-    exportMidiButton.setBounds (actions.removeFromLeft (68));
-    actions.removeFromLeft (8);
-    exportAudioButton.setBounds (actions.removeFromLeft (76));
-    actions.removeFromLeft (8);
-    exportStemsButton.setBounds (actions.removeFromLeft (76));
-
-    const auto browserW = juce::jmin (560, getWidth() - 80);
-    const auto browserH = juce::jmin (500, getHeight() - 110);
-    libraryBrowser.setBounds ((getWidth() - browserW) / 2, (getHeight() - browserH) / 2, browserW, browserH);
-
-    auto macros = juce::Rectangle<int> (36, 132, 390, 58);
-    const auto macroW = macros.getWidth() / 3;
-    densitySlider.setBounds (macros.removeFromLeft (macroW).reduced (10, 0));
-    variationSlider.setBounds (macros.removeFromLeft (macroW).reduced (10, 0));
-    outputSlider.setBounds (macros.removeFromLeft (macroW).reduced (10, 0));
-
-    sequencerViewport.setBounds (36, 254, getWidth() - 72, 388);
-    refreshSequencerLayout();
-
-    loadButton.setBounds (40, 776, 126, 30);
-
-    auto sampleControls = juce::Rectangle<int> (650, 724, getWidth() - 690, 76);
-    const auto sampleW = sampleControls.getWidth() / 5;
-    swingSlider.setBounds (sampleControls.removeFromLeft (sampleW).reduced (6, 0));
-    samplePitchSlider.setBounds (sampleControls.removeFromLeft (sampleW).reduced (6, 0));
-    sampleLevelSlider.setBounds (sampleControls.removeFromLeft (sampleW).reduced (6, 0));
-    attackSlider.setBounds (sampleControls.removeFromLeft (sampleW).reduced (6, 0));
-    lengthSlider.setBounds (sampleControls.reduced (6, 0));
-}
-
-bool AutoDrumsAudioProcessorEditor::isInterestedInFileDrag (const juce::StringArray& files)
-{
-    for (const auto& path : files)
+    else
     {
-        const auto file = juce::File (path);
-        if (file.getFileName() == "AutoDrums Loop.wav")
-            continue;
-
-        const auto ext = file.getFileExtension().toLowerCase();
-        if (ext == ".autodrums" || ext == ".xml")
-            return true;
-
-        if (ext == ".wav" || ext == ".aif" || ext == ".aiff")
-            return true;
+        grid.setBounds (padX, gridY, gridW, LaneGrid::headerH + 14 * 25 + 4);
+        gridScroll.setBounds (padX + LaneGrid::nameW, gridY + LaneGrid::headerH + 14 * 25 + 8, gridW - LaneGrid::nameW, 8);
     }
-
-    return false;
+    for (auto* c : std::initializer_list<juce::Component*> { &finder, &loadButton, &swingKnob, &pitchKnob, &levelKnob, &attackKnob, &lengthKnob,
+                                                             &midiKey, &audioKey, &stemsKey, &kitKey })
+        c->setVisible (! bigView);
 }
 
-void AutoDrumsAudioProcessorEditor::filesDropped (const juce::StringArray& files, int x, int y)
+void AutoDrumsAudioProcessorEditor::setBigView (bool on)
 {
-    const auto targetLane = laneAtEditorPosition (x, y).value_or (selectedLane);
-
-    for (const auto& path : files)
-    {
-        const auto file = juce::File (path);
-        if (file.getFileName() == "AutoDrums Loop.wav")
-            continue;
-
-        const auto ext = file.getFileExtension().toLowerCase();
-
-        if (ext == ".autodrums" || ext == ".xml")
-        {
-            if (audioProcessor.importTemplatePackage (file))
-            {
-                syncSampleControlsFromLane();
-                refreshSequencerLayout();
-                refreshLaneButtons();
-                refreshStepButtons();
-                repaint();
-            }
-            return;
-        }
-
-        if (ext == ".wav" || ext == ".aif" || ext == ".aiff")
-        {
-            selectLane (targetLane);
-            loadFileForSelectedLane (file);
-            return;
-        }
-    }
-}
-
-void AutoDrumsAudioProcessorEditor::configureSlider (juce::Slider& slider, const juce::String& suffix)
-{
-    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 20);
-    slider.setColour (juce::Slider::rotarySliderFillColourId, Pal::orange);
-    slider.setColour (juce::Slider::rotarySliderOutlineColourId, Pal::charcoal);
-    slider.setColour (juce::Slider::thumbColourId, Pal::orange);
-    slider.setColour (juce::Slider::textBoxTextColourId, Pal::ink);
-    slider.setColour (juce::Slider::textBoxBackgroundColourId, Pal::plastic);
-    slider.setColour (juce::Slider::textBoxOutlineColourId, Pal::charcoal);
-    slider.setTextValueSuffix (suffix);
-}
-
-void AutoDrumsAudioProcessorEditor::drawProductLogo (juce::Graphics& g, juce::Rectangle<int> area)
-{
-    const auto font = juce::FontOptions (31.0f, juce::Font::bold);
-    g.setFont (font);
-
-    const juce::String autoText = "Auto";
-    juce::GlyphArrangement autoGlyphs;
-    autoGlyphs.addLineOfText (g.getCurrentFont(), autoText, 0.0f, 0.0f);
-    const auto autoWidth = (int) std::ceil (autoGlyphs.getBoundingBox (0, -1, true).getWidth());
-
-    g.setColour (juce::Colours::white);
-    g.drawText (autoText, area.getX(), area.getY(), autoWidth + 6, area.getHeight(),
-                juce::Justification::centredLeft);
-
-    g.setColour (Pal::orange);
-    g.drawText ("Drums", area.getX() + autoWidth, area.getY(), area.getWidth() - autoWidth,
-                area.getHeight(), juce::Justification::centredLeft);
+    bigView = on;
+    viewButton.setToggleState (on, juce::dontSendNotification);
+    viewButton.setButtonText (on ? "BACK" : "FULL VIEW");
+    resized();
+    refreshLanes();
+    repaint();
 }
 
 void AutoDrumsAudioProcessorEditor::selectLane (DrumLane lane)
 {
     selectedLane = lane;
-    syncSampleControlsFromLane();
-    refreshLaneButtons();
+    syncLaneControls();
+    finder.setLane (lane);
+    grid.repaint();
     repaint();
 }
 
-void AutoDrumsAudioProcessorEditor::loadFileForSelectedLane (const juce::File& file)
+void AutoDrumsAudioProcessorEditor::loadIntoLane (DrumLane lane, const juce::File& f)
 {
-    if (audioProcessor.loadSample (selectedLane, file))
+    if (proc.laneLocked (lane)) { openPro ("RIM, SHAKER AND TOM ARE IN THE UPGRADE"); return; }
+    if (proc.loadSample (lane, f))
     {
-        refreshLaneButtons();
-        refreshStepButtons();
-        repaint();
+        proc.library->addRecent (f.getFullPathName());
+        if (! proc.hostPlaying.load()) proc.previewFile (f);
+        if (lane != selectedLane) selectLane (lane);
+        laneChanged();
+        finder.selectPath (f.getFullPathName());
     }
 }
 
-void AutoDrumsAudioProcessorEditor::openSampleChooser()
+void AutoDrumsAudioProcessorEditor::laneChanged()
 {
-    chooser = std::make_unique<juce::FileChooser> ("Load " + laneName (selectedLane) + " sample",
-                                                   juce::File::getSpecialLocation (juce::File::userDesktopDirectory),
-                                                   "*.wav;*.aif;*.aiff");
+    refreshLanes();
+    syncLaneControls();
+    grid.repaint();
+    repaint();
+}
 
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [this] (const juce::FileChooser& fc)
-                          {
-                              const auto file = fc.getResult();
-                              if (file.existsAsFile())
-                                  loadFileForSelectedLane (file);
-                          });
+void AutoDrumsAudioProcessorEditor::syncLaneControls()
+{
+    swingKnob.setValue (proc.getLaneSwing (selectedLane), juce::dontSendNotification);
+    pitchKnob.setValue (proc.getLanePitch (selectedLane), juce::dontSendNotification);
+    levelKnob.setValue (proc.getLaneLevel (selectedLane), juce::dontSendNotification);
+    attackKnob.setValue (proc.getLaneAttack (selectedLane), juce::dontSendNotification);
+    lengthKnob.setValue (proc.getLaneDecay (selectedLane), juce::dontSendNotification);
+}
+
+void AutoDrumsAudioProcessorEditor::updateLocks()
+{
+    const bool u = proc.unlocked.load();
+    auto lock = [] (juce::Button& b, bool l) { if ((bool) b.getProperties().getWithDefault ("locked", false) != l) { b.getProperties().set ("locked", l); b.repaint(); } };
+    lock (kitKey, ! ad::gate::kitDrag (u));
+    lock (audioKey, ! ad::gate::loopDrag (u));
+    const auto& li = proc.licenceInfo;
+    const auto t = li.buttonText();
+    const bool warnCol = li.kind == hz::LicenceInfo::trialExpired || li.kind == hz::LicenceInfo::needsActivation;
+    if (licenceButton.getButtonText() != t || (bool) licenceButton.getProperties()["warn"] != warnCol || licenceButton.getWidth() == 0)
+    {
+        licenceButton.setButtonText (t);
+        licenceButton.getProperties().set ("warn", warnCol);
+        const int w = (int) std::ceil (textWidth (Fonts::led (11.5f, 0.1f), t)) + 24;
+        licenceButton.setBounds (padX, 88, w, 20);
+        licenceButton.repaint();
+    }
+    const int style = proc.currentStyleIndex();
+    const auto& sd = styles::get (style);
+    const auto fills = (int) std::lround (proc.getApvts().getRawParameterValue ("fills")->load());
+    const juce::String sub = juce::String (sd.swingPct, 0) + "% SWING  " + juce::String (sd.bpm) + " BPM";
+    if (styleScreen.name != sd.name.toUpperCase() || styleScreen.locked != ! ad::gate::style (style, u) || styleScreen.sub != sub)
+    {
+        styleScreen.name = sd.name.toUpperCase(); styleScreen.sub = sub; styleScreen.locked = ! ad::gate::style (style, u);
+        styleScreen.repaint();
+    }
+    if (fillsButton.getButtonText() != styles::fillsName (fills)) fillsButton.setButtonText (styles::fillsName (fills));
+    undoButton.setEnabled (proc.canUndo());
+    redoButton.setEnabled (proc.canRedo());
+    lock (soundsButton, ! ad::gate::randomSounds (u));
+    const int bars = (int) std::lround (proc.getApvts().getRawParameterValue ("bars")->load());
+    for (int i = 0; i < 4; ++i) barButtons[(size_t) i].setToggleState (i == bars, juce::dontSendNotification);
+}
+
+void AutoDrumsAudioProcessorEditor::timerCallback()
+{
+    if (const int v = proc.licenceVersion.load(); v != seenLicenceVersion)
+    {
+        seenLicenceVersion = v;
+        proPanel.licenceChanged();
+        finder.refresh();
+        grid.repaint();
+        repaint();
+    }
+    updateLocks();
+    if (proc.currentBars() != grid.bars) refreshLanes();
+    const int step = proc.hostPlaying.load() ? proc.currentStep() : -1;
+    if (step != grid.playStep)
+    {
+        grid.playStep = step;
+        // keep the playing bar in view when the pattern is wider than the grid
+        if (step >= 0 && grid.contentWidth() > grid.getWidth())
+        {
+            const float x = step * grid.cellW;
+            if (x < grid.scrollX || x > grid.scrollX + (grid.getWidth() - LaneGrid::nameW - grid.cellW))
+            {
+                const int bar = step / DrumEngine::stepsPerBar;
+                grid.scrollX = juce::jlimit (0, grid.contentWidth() - grid.getWidth(), (int) (bar * DrumEngine::stepsPerBar * grid.cellW));
+                gridScroll.setCurrentRangeStart (grid.scrollX);
+            }
+        }
+        grid.repaint();
+    }
+    if ((int) gridScroll.getCurrentRangeStart() != grid.scrollX) { grid.scrollX = (int) gridScroll.getCurrentRangeStart(); grid.repaint(); }
+}
+
+void AutoDrumsAudioProcessorEditor::resized()
+{
+    auto keys = juce::Rectangle<int> (262, 40, 640, 50);
+    runButton.setBounds (keys.removeFromLeft (58)); keys.removeFromLeft (10);
+    prevStyle.setBounds (keys.removeFromLeft (30)); keys.removeFromLeft (3);
+    styleScreen.setBounds (keys.removeFromLeft (172).reduced (0, 2)); keys.removeFromLeft (3);
+    nextStyle.setBounds (keys.removeFromLeft (30)); keys.removeFromLeft (10);
+    for (auto& b : barButtons) { b.setBounds (keys.removeFromLeft (34)); keys.removeFromLeft (2); }
+    keys.removeFromLeft (8);
+    fillsButton.setBounds (keys.removeFromLeft (80)); keys.removeFromLeft (8);
+    presetsButton.setBounds (keys.removeFromLeft (90));
+    amountKnob.setBounds (920, 26, 66, 76);
+    densityKnob.setBounds (990, 26, 66, 76);
+    variationKnob.setBounds (1060, 26, 66, 76);
+    outputKnob.setBounds (1130, 26, 66, 76);
+
+    auto strip = juce::Rectangle<int> (padX, 122, gridW, 38);
+    randomButton.setBounds (strip.removeFromLeft (96)); strip.removeFromLeft (5);
+    mutateButton.setBounds (strip.removeFromLeft (86)); strip.removeFromLeft (5);
+    undoButton.setBounds (strip.removeFromLeft (64)); strip.removeFromLeft (3);
+    redoButton.setBounds (strip.removeFromLeft (64)); strip.removeFromLeft (5);
+    historyButton.setBounds (strip.removeFromLeft (88)); strip.removeFromLeft (3);
+    keepButton.setBounds (strip.removeFromLeft (64)); strip.removeFromLeft (12);
+    soundsButton.setBounds (strip.removeFromLeft (128));
+    addLaneButton.setBounds (strip.removeFromRight (70));
+    strip.removeFromRight (5);
+    viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (96));
+    layoutGrid();
+    finder.setBounds (finderX, mainY - 4, W - padX - finderX, mainH + 4);
+
+    infoArea = { padX, 584, 220, 64 };
+    loadButton.setBounds (padX, 664, 130, 44);
+    waveArea = { 282, 590, 320, 112 };
+    const int kx = 622, ky = 600;
+    swingKnob.setBounds (kx, ky, 64, 80);
+    pitchKnob.setBounds (kx + 68, ky, 64, 80);
+    levelKnob.setBounds (kx + 136, ky, 64, 80);
+    attackKnob.setBounds (kx + 204, ky, 64, 80);
+    lengthKnob.setBounds (kx + 272, ky, 64, 80);
+    midiKey.setBounds (982, 590, 104, 50);
+    audioKey.setBounds (1092, 590, 104, 50);
+    stemsKey.setBounds (982, 648, 104, 50);
+    kitKey.setBounds (1092, 648, 104, 50);
+    proPanel.setBounds (getLocalBounds());
+    presetPanel.setBounds (getLocalBounds());
+    renderBackground();
+    updateLocks();
+}
+
+void AutoDrumsAudioProcessorEditor::renderBackground()
+{
+    const float sc = 2.0f;
+    background = juce::Image (juce::Image::ARGB, (int) (W * sc), (int) (H * sc), true);
+    juce::Graphics g (background);
+    g.addTransform (juce::AffineTransform::scale (sc));
+    g.setColour (juce::Colour (0xff0a0a0b)); g.fillAll();
+    g.setGradientFill (juce::ColourGradient (Pal::panelTop, 0, 0, Pal::panelBot, 0, (float) H, false));
+    g.fillRoundedRectangle (juce::Rectangle<float> (0, 0, (float) W, (float) H), 10.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.022f));
+    for (int x = 0; x < W; x += 3) g.fillRect ((float) x, 0.0f, 1.0f, (float) H);
+    g.setColour (juce::Colours::white.withAlpha (0.10f));
+    g.drawLine (10.0f, 0.5f, W - 10.0f, 0.5f, 1.0f);
+    drawScrew (g, { 19.0f, 19.0f }, 0.49f);
+    drawScrew (g, { W - 19.0f, 19.0f }, -0.91f);
+    drawScrew (g, { 19.0f, H - 19.0f }, 1.29f);
+    drawScrew (g, { W - 19.0f, H - 19.0f }, -0.21f);
+
+    g.setFont (Fonts::silkSemi (12.0f, 0.34f));
+    g.setColour (juce::Colour (0xffa9adb3));
+    g.drawText ("99HERTZ", padX, 34, 240, 16, juce::Justification::centredLeft);
+    const auto logo = Fonts::silkBold (31.0f, 0.06f);
+    g.setFont (logo);
+    g.setColour (Pal::silk);
+    g.drawText ("AUTO", padX, 50, 240, 36, juce::Justification::centredLeft);
+    g.setColour (Pal::accent);
+    g.drawText ("DRUMS", padX + (int) textWidth (logo, "AUTO") - 2, 50, 160, 36, juce::Justification::centredLeft);
+    g.setFont (Fonts::led (10.5f, 0.08f));
+    g.setColour (Pal::silkLo);
+    g.drawText ("v" JucePlugin_VersionString, padX + 150, 36, 60, 14, juce::Justification::centredLeft);
+
+    g.setFont (Fonts::silkSemi (11.0f, 0.24f));
+    g.setColour (Pal::silkLo);
+    auto above = [&] (const juce::String& t, juce::Rectangle<int> r) { g.drawText (t, r.getX() - 10, r.getY() - 17, r.getWidth() + 20, 14, juce::Justification::centred); };
+    above ("STYLE", styleScreen.getBounds());
+    above ("BARS", barButtons[0].getBounds().getUnion (barButtons[3].getBounds()));
+    above ("FILLS", fillsButton.getBounds());
+    auto below = [&] (const juce::String& t, const juce::Slider& s) { g.drawText (t, s.getX() - 10, s.getY() - 14, s.getWidth() + 20, 14, juce::Justification::centred); };
+    below ("AMOUNT", amountKnob);
+    below ("DENSITY", densityKnob);
+    below ("VARIATION", variationKnob);
+    below ("OUTPUT", outputKnob);
+    if (! bigView)
+    {
+        below ("SWING", swingKnob);
+        below ("PITCH", pitchKnob);
+        below ("LEVEL", levelKnob);
+        below ("ATTACK", attackKnob);
+        below ("LENGTH", lengthKnob);
+        g.drawText ("DRAG INTO YOUR DAW", 982, 572, 214, 14, juce::Justification::centred);
+    }
+
+    g.setColour (juce::Colours::white.withAlpha (0.16f));
+    g.fillRect ((float) padX, 112.0f, (float) (W - 2 * padX), 1.0f);
+    if (bigView) return;
+    g.fillRect ((float) padX, 568.0f, (float) (W - 2 * padX), 1.0f);
+    g.fillRect ((float) finderX - 12.0f, 122.0f, 1.0f, (float) mainH - 4.0f);
+    drawScreen (g, waveArea.toFloat());
+}
+
+void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
+{
+    g.drawImage (background, getLocalBounds().toFloat());
+    const bool u = proc.unlocked.load();
+
+    if (bigView)
+    {
+        g.setFont (Fonts::silkMed (12.0f, 0.06f));
+        g.setColour (Pal::silkLo);
+        g.drawText ("FULL VIEW: click steps to edit, the dice re-roll one lane. BACK returns to DRUM FINDER.", juce::Rectangle<int> (padX, H - 40, W - 2 * padX, 18), juce::Justification::centred);
+        return;
+    }
+    // selected lane
+    const auto lane = selectedLane;
+    g.setFont (Fonts::silkBold (20.0f, 0.14f));
+    g.setColour (Pal::silk);
+    g.drawText (AutoDrumsAudioProcessor::laneName (lane).toUpperCase(), infoArea.getX(), infoArea.getY(), 220, 24, juce::Justification::centredLeft);
+    if (proc.laneLocked (lane))
+        padlock (g, { (float) infoArea.getX() + textWidth (Fonts::silkBold (20.0f, 0.14f), AutoDrumsAudioProcessor::laneName (lane).toUpperCase()) + 8.0f, (float) infoArea.getY() + 5.0f, 10.0f, 13.0f }, Pal::silkLo);
+    g.setFont (Fonts::led (13.0f, 0.02f));
+    g.setColour (Pal::accent);
+    g.drawFittedText (proc.getLoadedSampleName (lane), juce::Rectangle<int> (infoArea.getX(), infoArea.getY() + 26, 226, 18), juce::Justification::centredLeft, 1, 0.75f);
+    {
+        juce::String info = "Key " + proc.getLoadedSampleKey (lane).replace ("Key ", "");
+        auto snap = proc.library->snapshot();
+        const int idx = snap->find (proc.getSamplePath (lane));
+        if (idx >= 0)
+        {
+            const auto& e = snap->entries[(size_t) idx];
+            info << "   " << juce::String (df::catLabel (e.cat)).toUpperCase() << (e.source == df::fromBoth ? "  NAME + SOUND" : e.source == df::fromName ? "  BY NAME" : "  BY SOUND");
+        }
+        g.setFont (Fonts::silkMed (12.0f, 0.04f));
+        g.setColour (Pal::silkLo);
+        g.drawFittedText (info, juce::Rectangle<int> (infoArea.getX(), infoArea.getY() + 46, 226, 16), juce::Justification::centredLeft, 1, 0.8f);
+    }
+
+    // waveform: grey = the raw sample, colour = with this lane's attack / length / level
+    {
+        auto wr = waveArea.reduced (8, 10);
+        const auto raw = proc.getRawWaveformPeaks (lane, wr.getWidth());
+        const auto shaped = proc.getWaveformPeaks (lane, wr.getWidth());
+        const float mid = (float) wr.getCentreY(), hh = wr.getHeight() * 0.48f;
+        for (int x = 0; x < wr.getWidth(); ++x)
+        {
+            const float a = raw[(size_t) x] * hh, b = shaped[(size_t) x] * hh;
+            g.setColour (Pal::silkLo.withAlpha (0.35f));
+            g.drawVerticalLine (wr.getX() + x, mid - juce::jmax (0.5f, a), mid + juce::jmax (0.5f, a));
+            if (b > 0.3f) { g.setColour (Pal::accent.withAlpha (0.9f)); g.drawVerticalLine (wr.getX() + x, mid - b, mid + b); }
+        }
+    }
+
+    if (proc.licenceInfo.kind == hz::LicenceInfo::pro && proc.licenceInfo.email.isNotEmpty())
+    {
+        const auto lb = licenceButton.getBounds();
+        g.setFont (Fonts::silkMed (12.0f, 0.04f));
+        g.setColour (Pal::silkMid);
+        g.drawFittedText (proc.licenceInfo.ownerText(), { lb.getRight() + 8, lb.getY(), 360, lb.getHeight() }, juce::Justification::centredLeft, 1, 0.8f);
+    }
+    g.setFont (Fonts::silkMed (12.0f, 0.06f));
+    g.setColour (Pal::silkLo);
+    const juce::String foot = u ? "Arrow keys in DRUM FINDER step through sounds (LIVE swaps them in, in time). RANDOM keeps locked lanes (the dot) and your sounds. UNDO / HISTORY step back."
+                                : "Free: 4 styles, RANDOM / MUTATE / HISTORY, every 1.0 lane and your own samples. The upgrade adds DRUM FINDER, 6 more styles, all presets, RIM / SHAKER / TOM and KIT drag-out.";
+    g.drawFittedText (foot, juce::Rectangle<int> (padX, H - 40, W - 2 * padX, 18), juce::Justification::centred, 1, 0.8f);
+}
+
+bool AutoDrumsAudioProcessorEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files)
+    {
+        const auto ext = juce::File (f).getFileExtension().toLowerCase();
+        if (ext == ".wav" || ext == ".aif" || ext == ".aiff" || ext == ".flac" || ext == ".autodrums" || ext == ".xml") return true;
+    }
+    return false;
+}
+
+void AutoDrumsAudioProcessorEditor::filesDropped (const juce::StringArray& files, int x, int y)
+{
+    for (auto& path : files)
+    {
+        const juce::File f (path);
+        const auto ext = f.getFileExtension().toLowerCase();
+        if (ext == ".autodrums" || ext == ".xml")
+        {
+            if (proc.importTemplatePackage (f)) laneChanged();
+            return;
+        }
+        DrumLane target = selectedLane;
+        const auto local = juce::Point<int> (x, y) - grid.getPosition();
+        if (grid.getLocalBounds().contains (local))
+            if (const int r = grid.rowAt (local.y); r >= 0) target = grid.lanes[(size_t) r];
+        loadIntoLane (target, f);
+        return;
+    }
 }
 
 void AutoDrumsAudioProcessorEditor::openLibraryMenu()
 {
-    libraryFiles.clear();
-
-    for (const auto& dir : libraryDirectories())
+    juce::Array<juce::File> presets;
+    for (auto dir : { juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("99Hertz/AutoDrums/Library"),
+                      df::DrumLibrary::dataDir().getChildFile ("Library") })
+        for (auto& f : dir.findChildFiles (juce::File::findFiles, true, "*.autodrums")) presets.add (f);
+    juce::PopupMenu m;
+    m.addItem (1, "Factory house kit (reset pattern)");
+    m.addItem (2, "Import .autodrums...");
+   #if JucePlugin_Build_Standalone
+    m.addItem (3, "Save as .autodrums...");
+   #endif
+    if (! presets.isEmpty()) m.addSeparator();
+    for (int i = 0; i < presets.size(); ++i) m.addItem (100 + i, presets[i].getFileNameWithoutExtension());
+    juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetsButton), [safe, presets] (int r)
     {
-        dir.createDirectory();
+        if (safe == nullptr || r == 0) return;
+        auto& self = *safe;
+        if (r == 1) { self.proc.applyCurrentStylePattern(); self.laneChanged(); }
+        else if (r == 2)
+        {
+            self.chooser = std::make_unique<juce::FileChooser> ("Import AutoDrums template", juce::File::getSpecialLocation (juce::File::userDesktopDirectory), "*.autodrums;*.xml");
+            self.chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc)
+            {
+                if (safe != nullptr && fc.getResult().existsAsFile() && safe->proc.importTemplatePackage (fc.getResult())) safe->laneChanged();
+            });
+        }
+        else if (r == 3)
+        {
+            auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("99Hertz/AutoDrums/Library");
+            dir.createDirectory();
+            self.chooser = std::make_unique<juce::FileChooser> ("Save AutoDrums template", dir.getChildFile ("AutoDrums Template.autodrums"), "*.autodrums");
+            self.chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc)
+            {
+                if (safe != nullptr && fc.getResult() != juce::File()) safe->proc.exportTemplatePackage (fc.getResult().withFileExtension (".autodrums"));
+            });
+        }
+        else if (r >= 100 && self.proc.importTemplatePackage (presets[r - 100])) self.laneChanged();
+    });
+}
 
-        juce::Array<juce::File> found;
-        dir.findChildFiles (found, juce::File::findFiles, true, "*.autodrums");
-
-        for (const auto& file : found)
-            libraryFiles.add (file);
+void AutoDrumsAudioProcessorEditor::openStyleMenu()
+{
+    juce::PopupMenu m;
+    const bool u = proc.unlocked.load();
+    for (int i = 0; i < styles::numStyles(); ++i)
+    {
+        const auto& d = styles::get (i);
+        const bool ok = ad::gate::style (i, u);
+        m.addItem (i + 1, d.name + (ok ? juce::String() : juce::String ("   (upgrade)")), true, i == proc.currentStyleIndex());
     }
-
-    libraryBrowser.setPresetFiles (libraryFiles);
-    libraryBrowser.setVisible (true);
-    libraryBrowser.toFront (false);
+    juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&styleScreen), [safe] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        if (! safe->proc.setStyleIndex (r - 1)) { safe->openPro ("THIS STYLE IS IN THE UPGRADE"); return; }
+        safe->laneChanged();
+    });
 }
 
-void AutoDrumsAudioProcessorEditor::openImportChooser()
+void AutoDrumsAudioProcessorEditor::openHistoryMenu()
 {
-    chooser = std::make_unique<juce::FileChooser> ("Import AutoDrums template",
-                                                   juce::File::getSpecialLocation (juce::File::userDesktopDirectory),
-                                                   "*.autodrums;*.xml");
-
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [this] (const juce::FileChooser& fc)
-                          {
-                              const auto file = fc.getResult();
-                              if (file.existsAsFile() && audioProcessor.importTemplatePackage (file))
-                                  refreshAfterTemplateLoad();
-                          });
+    juce::PopupMenu m, kept;
+    const auto& h = proc.getHistory();
+    m.addSectionHeader ("LAST PATTERNS (newest first)");
+    for (int i = (int) h.size() - 1; i >= 0; --i)
+        m.addItem (1 + i, juce::String ((int) h.size() - i) + ".  " + h[(size_t) i].label, true, i == proc.getHistoryPos());
+    if (h.empty()) m.addItem (-1, "Nothing yet: press RANDOM", false);
+    const auto favs = proc.loadFavourites();
+    for (int i = (int) favs.size() - 1; i >= 0; --i) kept.addItem (1000 + i, favs[(size_t) i].label);
+    m.addSeparator();
+    m.addSubMenu ("KEPT (" + juce::String ((int) favs.size()) + ")", kept, ! favs.empty());
+    juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&historyButton), [safe, favs] (int r)
+    {
+        if (safe == nullptr || r <= 0) return;
+        if (r >= 1000) { safe->proc.pushHistory ("Start"); safe->proc.restorePattern (favs[(size_t) (r - 1000)]); safe->proc.pushHistory ("KEPT " + favs[(size_t) (r - 1000)].label); }
+        else safe->proc.restoreHistory (r - 1);
+        safe->laneChanged();
+    });
 }
 
-void AutoDrumsAudioProcessorEditor::openSavePackageChooser()
+// ── Style screen ─────────────────────────────────────────────────────────────
+void StyleScreen::paint (juce::Graphics& g)
 {
-    auto libraryDir = libraryDirectories().getFirst();
-    libraryDir.createDirectory();
-
-    chooser = std::make_unique<juce::FileChooser> ("Save AutoDrums template",
-                                                   libraryDir
-                                                       .getChildFile ("AutoDrums Template.autodrums"),
-                                                   "*.autodrums");
-
-    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                          [this] (const juce::FileChooser& fc)
-                          {
-                              auto chosenFile = fc.getResult();
-                              if (chosenFile == juce::File())
-                                  return;
-
-                              auto libraryDir = libraryDirectories().getFirst();
-                              libraryDir.createDirectory();
-
-                              auto fileName = chosenFile.getFileName();
-                              if (juce::File (fileName).getFileExtension().isEmpty())
-                                  fileName += ".autodrums";
-
-                              const auto libraryFile = libraryDir.getChildFile (fileName);
-                              if (audioProcessor.exportTemplatePackage (libraryFile))
-                                  openLibraryMenu();
-                          });
+    auto r = getLocalBounds().toFloat();
+    drawScreen (g, r);
+    g.setFont (Fonts::led (14.0f, 0.06f));
+    glowText (g, name, r.withTrimmedBottom (r.getHeight() * 0.42f).withTrimmedTop (3.0f), juce::Justification::centred, locked ? Pal::warn : Pal::accent);
+    g.setFont (Fonts::silkMed (11.0f, 0.06f));
+    g.setColour (Pal::silkLo);
+    g.drawText (locked ? juce::String ("UPGRADE TO EDIT") : sub, r.withTrimmedTop (r.getHeight() * 0.56f), juce::Justification::centred);
 }
 
-void AutoDrumsAudioProcessorEditor::refreshAfterTemplateLoad()
+// ── Presets ──────────────────────────────────────────────────────────────────
+PresetPanel::PresetPanel (AutoDrumsAudioProcessorEditor& e) : ed (e)
 {
-    syncSampleControlsFromLane();
-    refreshSequencerLayout();
-    refreshLaneButtons();
-    refreshStepButtons();
+    nameBox.setTextToShowWhenEmpty ("Name your preset", Pal::silkLo);
+    nameBox.setColour (juce::TextEditor::backgroundColourId, Pal::screen);
+    nameBox.setColour (juce::TextEditor::textColourId, Pal::accent);
+    nameBox.setColour (juce::TextEditor::outlineColourId, Pal::lampOff);
+    nameBox.setFont (Fonts::led (14.0f, 0.02f));
+    nameBox.setIndents (8, 8);
+    for (auto* c : std::initializer_list<juce::Component*> { &nameBox, &saveButton, &importButton, &closeButton }) addAndMakeVisible (c);
+    closeButton.onClick = [this] { setVisible (false); };
+    saveButton.onClick = [this]
+    {
+        if (! ad::gate::userPresets (ed.proc.unlocked.load())) { setVisible (false); ed.openPro ("YOUR OWN PRESETS ARE IN THE UPGRADE"); return; }
+        auto n = nameBox.getText().trim();
+        if (n.isEmpty()) n = styles::get (ed.proc.currentStyleIndex()).name + " " + juce::Time::getCurrentTime().formatted ("%d %b %H%M");
+        if (ed.proc.saveUserPreset (n)) { nameBox.clear(); style = -1; repaint(); }
+    };
+    importButton.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Import an AutoDrums preset", juce::File::getSpecialLocation (juce::File::userDesktopDirectory), "*.autodrums;*.xml");
+        juce::Component::SafePointer<PresetPanel> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc)
+        {
+            if (safe != nullptr && fc.getResult().existsAsFile() && safe->ed.proc.importTemplatePackage (fc.getResult())) { safe->ed.laneChanged(); safe->setVisible (false); }
+        });
+    };
+}
+
+juce::Rectangle<int> PresetPanel::card() const { return getLocalBounds().withSizeKeepingCentre (760, 620); }
+juce::Rectangle<int> PresetPanel::styleRow (int i) const { auto c = card(); return { c.getX() + 24, c.getY() + 70 + i * 33, 210, 29 }; }
+juce::Rectangle<int> PresetPanel::itemRow (int i) const { auto c = card(); return { c.getX() + 252, c.getY() + 74 + i * 44, c.getWidth() - 276, 40 }; }
+
+std::vector<int> PresetPanel::items() const
+{
+    std::vector<int> v;
+    if (style < 0) { for (int i = 0; i < juce::jmin (8, ed.proc.userPresets().size()); ++i) v.push_back (i); return v; }
+    for (int i = 0; i < styles::numPresets(); ++i) if (styles::preset (i).style == style) v.push_back (i);
+    return v;
+}
+
+void PresetPanel::show()
+{
+    style = ed.proc.currentStyleIndex();
+    setVisible (true);
+    toFront (true);
     repaint();
 }
 
-juce::Array<juce::File> AutoDrumsAudioProcessorEditor::libraryDirectories()
+void PresetPanel::resized()
 {
-    juce::Array<juce::File> dirs;
-    dirs.add (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-                    .getChildFile ("99Hertz")
-                    .getChildFile ("AutoDrums")
-                    .getChildFile ("Library"));
-    dirs.add (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                    .getChildFile ("99Hertz")
-                    .getChildFile ("AutoDrums")
-                    .getChildFile ("Library"));
-    return dirs;
+    auto c = card();
+    nameBox.setBounds (c.getX() + 252, c.getBottom() - 64, 240, 40);
+    saveButton.setBounds (c.getX() + 500, c.getBottom() - 68, 150, 48);
+    importButton.setBounds (c.getX() + 24, c.getBottom() - 68, 100, 48);
+    closeButton.setBounds (c.getRight() - 100, c.getBottom() - 68, 76, 48);
 }
 
-juce::TextButton& AutoDrumsAudioProcessorEditor::buttonForLane (DrumLane lane)
+void PresetPanel::mouseMove (const juce::MouseEvent& e)
 {
-    return laneButtons[(size_t) lane];
+    int h = -1;
+    const auto it = items();
+    for (int i = 0; i < (int) it.size(); ++i) if (itemRow (i).contains (e.getPosition())) h = i;
+    if (h != hot) { hot = h; repaint(); }
 }
 
-juce::String AutoDrumsAudioProcessorEditor::laneName (DrumLane lane) const
+void PresetPanel::mouseUp (const juce::MouseEvent& e)
 {
-    switch (lane)
-    {
-        case DrumLane::kick:       return "Kick";
-        case DrumLane::clap:       return "Clap";
-        case DrumLane::snare:      return "Snare";
-        case DrumLane::openHat:    return "Open Hat";
-        case DrumLane::closedHat:  return "Closed Hat";
-        case DrumLane::crash:      return "Crash";
-        case DrumLane::percussion: return "Perc";
-        case DrumLane::extra1:     return "+ Extra 1";
-        case DrumLane::extra2:     return "+ Extra 2";
-        case DrumLane::extra3:     return "+ Extra 3";
-        case DrumLane::extra4:     return "+ Extra 4";
-        case DrumLane::count:      break;
-    }
-
-    return "Kick";
-}
-
-void AutoDrumsAudioProcessorEditor::syncSampleControlsFromLane()
-{
-    samplePitchSlider.setValue (audioProcessor.getLanePitch (selectedLane), juce::dontSendNotification);
-    sampleLevelSlider.setValue (audioProcessor.getLaneLevel (selectedLane), juce::dontSendNotification);
-    swingSlider.setValue (audioProcessor.getLaneSwing (selectedLane), juce::dontSendNotification);
-    attackSlider.setValue (audioProcessor.getLaneAttack (selectedLane), juce::dontSendNotification);
-    lengthSlider.setValue (audioProcessor.getLaneDecay (selectedLane), juce::dontSendNotification);
-}
-
-juce::File AutoDrumsAudioProcessorEditor::createMidiExportFile()
-{
-    const auto file = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
-                        .getChildFile ("AutoDrums " + audioProcessor.getSoloLabel() + " Pattern "
-                                       + uniqueExportStamp() + ".mid");
-    return audioProcessor.exportMidiPattern (file) ? file : juce::File();
-}
-
-juce::File AutoDrumsAudioProcessorEditor::createAudioExportFile()
-{
-    const auto file = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
-                        .getChildFile ("AutoDrums " + audioProcessor.getSoloLabel() + " Loop "
-                                       + uniqueExportStamp() + ".wav");
-    return audioProcessor.exportAudioLoop (file) ? file : juce::File();
-}
-
-juce::StringArray AutoDrumsAudioProcessorEditor::createAudioStemExportFiles()
-{
-    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
-                        .getChildFile ("AutoDrums")
-                        .getChildFile ("StemExports")
-                        .getChildFile (uniqueExportStamp());
-    return audioProcessor.exportAudioStems (dir);
-}
-
-void AutoDrumsAudioProcessorEditor::exportMidiToDesktop()
-{
-    createMidiExportFile();
-}
-
-void AutoDrumsAudioProcessorEditor::exportAudioToDesktop()
-{
-    createAudioExportFile();
-}
-
-void AutoDrumsAudioProcessorEditor::exportStemsToDesktop()
-{
-    createAudioStemExportFiles();
-}
-
-void AutoDrumsAudioProcessorEditor::refreshStepButtons()
-{
-    constexpr int waveformBins = 10;
-    const auto lengthSteps = currentPatternBars() * DrumEngine::stepsPerBar;
-
-    for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
-    {
-        const auto lanePeaks = audioProcessor.getWaveformPeaks ((DrumLane) lane, waveformBins);
-
-        for (int step = 0; step < DrumEngine::maxSteps; ++step)
+    if (! card().contains (e.getPosition())) { setVisible (false); return; }
+    for (int i = 0; i <= styles::numStyles(); ++i)
+        if (styleRow (i).contains (e.getPosition()))
         {
-            const auto s = audioProcessor.getStep ((DrumLane) lane, step);
-            auto& button = stepButtons[(size_t) lane][(size_t) step];
-            button.setVisible (lane < visibleLaneCount && step < lengthSteps);
-            button.setToggleState (s.active, juce::dontSendNotification);
-            button.setAlpha (0.74f + 0.26f * s.velocity);
-            button.setColour (juce::TextButton::buttonColourId, Pal::plastic);
-            button.setColour (juce::TextButton::textColourOffId, Pal::ink);
-            button.setStepWaveformPeaks (lanePeaks);
+            const int s = i == styles::numStyles() ? -1 : i;
+            if (s < 0 && ! ad::gate::userPresets (ed.proc.unlocked.load())) { setVisible (false); ed.openPro ("YOUR OWN PRESETS ARE IN THE UPGRADE"); return; }
+            style = s; repaint(); return;
         }
-    }
-}
-
-void AutoDrumsAudioProcessorEditor::refreshLaneButtons()
-{
-    for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
-    {
-        auto& button = laneButtons[(size_t) lane];
-        button.setVisible (lane < visibleLaneCount);
-        button.setButtonText (laneName ((DrumLane) lane));
-        button.setToggleState (lane == (int) selectedLane, juce::dontSendNotification);
-        button.setColour (juce::TextButton::buttonColourId, Pal::plastic);
-        button.setColour (juce::TextButton::textColourOffId, Pal::ink);
-        button.setColour (juce::TextButton::textColourOnId, Pal::orange);
-
-        auto& solo = soloButtons[(size_t) lane];
-        solo.setVisible (lane < visibleLaneCount);
-        solo.setToggleState (audioProcessor.isLaneSoloed (lane), juce::dontSendNotification);
-        solo.setColour (juce::TextButton::buttonColourId, Pal::plastic);
-        solo.setColour (juce::TextButton::textColourOffId, Pal::ink);
-        solo.setColour (juce::TextButton::textColourOnId, Pal::orange);
-
-        auto& mute = muteButtons[(size_t) lane];
-        mute.setVisible (lane < visibleLaneCount);
-        mute.setToggleState (audioProcessor.isLaneMuted (lane), juce::dontSendNotification);
-        mute.setColour (juce::TextButton::buttonColourId, Pal::plastic);
-        mute.setColour (juce::TextButton::textColourOffId, Pal::ink);
-        mute.setColour (juce::TextButton::textColourOnId, Retro909LookAndFeel::ledRed);
-    }
-}
-
-void AutoDrumsAudioProcessorEditor::refreshSequencerLayout()
-{
-    const auto bars = currentPatternBars();
-    const auto lengthSteps = bars * DrumEngine::stepsPerBar;
-    const auto rowHeight = 30;
-    const auto rowGap = 5;
-    const auto stepWidth = 48;
-    const auto contentWidth = laneLabelWidth + soloWidth + muteWidth + lengthSteps * stepWidth + (lengthSteps - 1) * stepGap + 12;
-    const auto contentHeight = visibleLaneCount * rowHeight + juce::jmax (0, visibleLaneCount - 1) * rowGap + 22;
-
-    sequencerContent.setViewState (bars, visibleLaneCount);
-    sequencerContent.setSize (juce::jmax (sequencerViewport.getWidth(), contentWidth),
-                              juce::jmax (sequencerViewport.getHeight(), contentHeight));
-
-    auto y = 22;
-    for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
-    {
-        const auto visible = lane < visibleLaneCount;
-        laneButtons[(size_t) lane].setVisible (visible);
-        soloButtons[(size_t) lane].setVisible (visible);
-        muteButtons[(size_t) lane].setVisible (visible);
-
-        if (! visible)
+    const auto it = items();
+    for (int i = 0; i < (int) it.size(); ++i)
+        if (itemRow (i).contains (e.getPosition()))
         {
-            for (int step = 0; step < DrumEngine::maxSteps; ++step)
-                stepButtons[(size_t) lane][(size_t) step].setVisible (false);
-            continue;
-        }
-
-        auto row = juce::Rectangle<int> (0, y, contentWidth, rowHeight);
-        laneButtons[(size_t) lane].setBounds (row.removeFromLeft (laneLabelWidth).reduced (0, 2));
-        soloButtons[(size_t) lane].setBounds (row.removeFromLeft (soloWidth).reduced (3, 2));
-        muteButtons[(size_t) lane].setBounds (row.removeFromLeft (muteWidth).reduced (3, 2));
-
-        for (int step = 0; step < DrumEngine::maxSteps; ++step)
-        {
-            auto& button = stepButtons[(size_t) lane][(size_t) step];
-            const auto showStep = step < lengthSteps;
-            button.setVisible (showStep);
-            if (showStep)
+            if (style < 0)
             {
-                button.setBounds (row.removeFromLeft (stepWidth).reduced (0, 2));
-                if (step != lengthSteps - 1)
-                    row.removeFromLeft (stepGap);
+                if (ed.proc.loadUserPreset (ed.proc.userPresets()[it[(size_t) i]])) { ed.laneChanged(); setVisible (false); }
+                return;
             }
+            if (! ed.proc.applyPreset (it[(size_t) i])) { setVisible (false); ed.openPro ("THIS PRESET IS IN THE UPGRADE"); return; }
+            ed.laneChanged();
+            repaint();
+            return;
         }
+}
 
-        y += rowHeight + rowGap;
+void PresetPanel::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colours::black.withAlpha (0.62f));
+    const auto c = card().toFloat();
+    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    g.fillRoundedRectangle (c.translated (0, 8.0f).expanded (4.0f), 12.0f);
+    g.setGradientFill (juce::ColourGradient (Pal::panelTop.brighter (0.04f), 0, c.getY(), Pal::panelBot, 0, c.getBottom(), false));
+    g.fillRoundedRectangle (c, 10.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.12f));
+    g.drawRoundedRectangle (c.reduced (0.5f), 10.0f, 1.0f);
+    g.setFont (Fonts::silkBold (22.0f, 0.18f));
+    g.setColour (Pal::silk);
+    g.drawText ("PRESETS", (int) c.getX() + 24, (int) c.getY() + 20, 300, 30, juce::Justification::centredLeft);
+    g.setFont (Fonts::silkMed (13.0f, 0.03f));
+    g.setColour (Pal::silkLo);
+    g.drawText ("Starting points: a groove, its swing and a kit search. Then press RANDOM / MUTATE to vary it.",
+                (int) c.getX() + 150, (int) c.getY() + 26, (int) c.getWidth() - 174, 20, juce::Justification::centredRight);
+    const bool u = ed.proc.unlocked.load();
+    for (int i = 0; i <= styles::numStyles(); ++i)
+    {
+        auto r = styleRow (i).toFloat();
+        const bool user = i == styles::numStyles();
+        const int s = user ? -1 : i;
+        const bool on = s == style;
+        const bool locked = user ? ! ad::gate::userPresets (u) : ! ad::gate::style (i, u);
+        g.setColour (on ? Pal::accent.withAlpha (0.16f) : juce::Colour (0xff1b1c1f));
+        g.fillRoundedRectangle (r, 4.0f);
+        if (on) { g.setColour (Pal::accent); g.fillRoundedRectangle (r.withWidth (3.0f), 1.5f); }
+        g.setFont (Fonts::silkSemi (14.0f, 0.1f));
+        g.setColour (on ? Pal::silk : Pal::silkMid);
+        g.drawText (user ? juce::String ("MY PRESETS") : styles::get (i).name.toUpperCase(), r.withTrimmedLeft (12.0f), juce::Justification::centredLeft);
+        if (locked) padlock (g, { r.getRight() - 18.0f, r.getY() + 9.0f, 9.0f, 11.0f }, Pal::silkLo);
+    }
+    const auto it = items();
+    const auto user = ed.proc.userPresets();
+    for (int i = 0; i < (int) it.size(); ++i)
+    {
+        auto r = itemRow (i).toFloat();
+        g.setColour (i == hot ? juce::Colour (0xff2a2b30) : juce::Colour (0xff1b1c1f));
+        g.fillRoundedRectangle (r, 5.0f);
+        juce::String name, line;
+        bool locked = false, current = false;
+        if (style < 0) { name = user[it[(size_t) i]].getFileNameWithoutExtension(); line = "Your preset"; }
+        else
+        {
+            const auto& pr = styles::preset (it[(size_t) i]);
+            name = pr.name; line = pr.line;
+            locked = ! ed.proc.presetAllowed (it[(size_t) i]);
+            current = ed.proc.lastPreset == it[(size_t) i];
+            if (juce::String (pr.kitSearch).isNotEmpty()) line << "  Kit search: \"" << pr.kitSearch << "\"";
+        }
+        g.setFont (Fonts::led (15.0f, 0.04f));
+        g.setColour (current ? Pal::accent : Pal::silk);
+        g.drawText (name.toUpperCase(), r.reduced (14.0f, 0.0f).withTrimmedBottom (18.0f).withTrimmedTop (4.0f), juce::Justification::centredLeft);
+        g.setFont (Fonts::silkMed (12.0f, 0.02f));
+        g.setColour (Pal::silkLo);
+        g.drawFittedText (line, r.reduced (14.0f, 0.0f).withTrimmedTop (20.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+        if (locked) padlock (g, { r.getRight() - 22.0f, r.getY() + 13.0f, 10.0f, 13.0f }, Pal::silkLo);
+    }
+    if (it.empty())
+    {
+        g.setFont (Fonts::silkMed (14.0f, 0.03f));
+        g.setColour (Pal::silkMid);
+        g.drawText ("No presets saved yet. Name one below and press SAVE MY PRESET.", itemRow (0), juce::Justification::centredLeft);
     }
 }
 
-std::optional<DrumLane> AutoDrumsAudioProcessorEditor::laneAtEditorPosition (int x, int y) const
+juce::AudioProcessorEditor* AutoDrumsAudioProcessor::createEditor()
 {
-    if (! sequencerViewport.getBounds().contains (x, y))
-        return std::nullopt;
-
-    const auto local = juce::Point<int> (x, y) - sequencerViewport.getPosition();
-    const auto contentY = local.y + sequencerViewport.getViewPositionY();
-
-    constexpr int headerHeight = 22;
-    constexpr int rowHeight = 30;
-    constexpr int rowGap = 5;
-    const auto rowStride = rowHeight + rowGap;
-    const auto yInRows = contentY - headerHeight;
-
-    if (yInRows < 0)
-        return std::nullopt;
-
-    const auto lane = yInRows / rowStride;
-    const auto withinRow = yInRows % rowStride;
-    if (lane < 0 || lane >= visibleLaneCount || lane >= DrumEngine::laneCount || withinRow >= rowHeight)
-        return std::nullopt;
-
-    return (DrumLane) lane;
-}
-
-int AutoDrumsAudioProcessorEditor::currentPatternBars() const
-{
-    return barsFromChoice ((int) audioProcessor.getApvts().getRawParameterValue ("bars")->load());
+    return new AutoDrumsAudioProcessorEditor (*this);
 }

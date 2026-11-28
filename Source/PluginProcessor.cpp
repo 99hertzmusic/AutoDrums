@@ -1,6 +1,9 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "BinaryData.h"
+#if AUTODRUMS_HAS_RULES
+ #include "RulesData.h"
+#endif
 
 namespace
 {
@@ -19,6 +22,9 @@ juce::String laneDisplayName (DrumLane lane)
         case DrumLane::extra2:     return "Extra 2";
         case DrumLane::extra3:     return "Extra 3";
         case DrumLane::extra4:     return "Extra 4";
+        case DrumLane::rim:        return "Rim";
+        case DrumLane::shaker:     return "Shaker";
+        case DrumLane::tom:        return "Tom";
         case DrumLane::count:      break;
     }
 
@@ -56,7 +62,10 @@ bool loadFactorySampleForLane (DrumEngine& engine, DrumLane lane)
         { DrumLane::openHat, BinaryData::open_hat_909_a_wav, BinaryData::open_hat_909_a_wavSize, "Open Hat - 909 - A" },
         { DrumLane::closedHat, BinaryData::closed_hat_crispy_808_b_wav, BinaryData::closed_hat_crispy_808_b_wavSize, "Closed Hat - Crispy 808 - B" },
         { DrumLane::crash, BinaryData::crash_909_long_b_wav, BinaryData::crash_909_long_b_wavSize, "Crash - 909 Long - B" },
-        { DrumLane::percussion, BinaryData::perc_baker_bongo_c_wav, BinaryData::perc_baker_bongo_c_wavSize, "Perc - Baker Bongo - C" }
+        { DrumLane::percussion, BinaryData::perc_baker_bongo_c_wav, BinaryData::perc_baker_bongo_c_wavSize, "Perc - Baker Bongo - C" },
+        { DrumLane::rim, BinaryData::rim_99hz_standard_wav, BinaryData::rim_99hz_standard_wavSize, "Rim - 99Hertz Standard" },
+        { DrumLane::shaker, BinaryData::shaker_99hz_mid_wav, BinaryData::shaker_99hz_mid_wavSize, "Shaker - 99Hertz Mid" },
+        { DrumLane::tom, BinaryData::tom_99hz_low_wav, BinaryData::tom_99hz_low_wavSize, "Tom - 99Hertz Low Echo" }
     };
 
     for (const auto& item : defaults)
@@ -71,13 +80,80 @@ AutoDrumsAudioProcessor::AutoDrumsAudioProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
-    engine.setDefaultPattern();
+    formats.registerBasicFormats();
+    randomSeed = (uint32_t) juce::Time::currentTimeMillis() | 1u;
+    setLicenceInfo (licence.check());
+    licenceWatcher = std::make_unique<hz::LicenceWatcher> (licence, licenceInfo, [this] (const hz::LicenceInfo& i) { setLicenceInfo (i); });
+    {
+        // learned style rules: a file in the data folder wins, else the copy built into the plugin (if any)
+        static const bool rulesLoaded = [] {
+            if (styles::loadRules (df::DrumLibrary::dataDir().getChildFile ("style_rules.json"))) return true;
+           #if AUTODRUMS_HAS_RULES
+            return styles::loadRulesText (juce::String::fromUTF8 (RulesData::style_rules_json, RulesData::style_rules_jsonSize), "built in");
+           #else
+            return false;
+           #endif
+        }();
+        juce::ignoreUnused (rulesLoaded);
+    }
     loadDefaultSamples();
+    {
+        // a new instance: the House starting pattern, 8 bars with fills
+        setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
+        auto p = patternParams();
+        p.seed = 1u;
+        styles::generate (engine, p);
+        styles::applySwing (engine, 0, keepMask);
+    }
+    startTimer (2000);
+}
+
+AutoDrumsAudioProcessor::~AutoDrumsAudioProcessor()
+{
+    stopTimer();
+}
+
+void AutoDrumsAudioProcessor::timerCallback()
+{
+    retired.erase (std::remove_if (retired.begin(), retired.end(), [] (auto& p) { return p.use_count() <= 1; }), retired.end());
+}
+
+void AutoDrumsAudioProcessor::retire (std::shared_ptr<const juce::AudioBuffer<float>> old)
+{
+    if (old != nullptr) retired.push_back (std::move (old));
+}
+
+const std::vector<DrumLane>& AutoDrumsAudioProcessor::displayLanes()
+{
+    static const std::vector<DrumLane> order { DrumLane::kick, DrumLane::clap, DrumLane::snare, DrumLane::closedHat, DrumLane::openHat,
+                                               DrumLane::rim, DrumLane::shaker, DrumLane::tom, DrumLane::percussion, DrumLane::crash,
+                                               DrumLane::extra1, DrumLane::extra2, DrumLane::extra3, DrumLane::extra4 };
+    return order;
+}
+
+juce::String AutoDrumsAudioProcessor::laneName (DrumLane lane) { return laneDisplayName (lane); }
+
+int AutoDrumsAudioProcessor::laneCategory (DrumLane lane)
+{
+    switch (lane)
+    {
+        case DrumLane::kick:      return df::kick;
+        case DrumLane::clap:      return df::clap;
+        case DrumLane::snare:     return df::snare;
+        case DrumLane::openHat:   return df::openHat;
+        case DrumLane::closedHat: return df::closedHat;
+        case DrumLane::crash:     return df::cymbal;
+        case DrumLane::rim:       return df::rim;
+        case DrumLane::shaker:    return df::shaker;
+        case DrumLane::tom:       return df::tom;
+        default:                  return df::perc;
+    }
 }
 
 void AutoDrumsAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     const juce::ScopedLock lock (engineLock);
+    this->sampleRate = sampleRate;
     engine.prepare (sampleRate, samplesPerBlock);
 }
 
@@ -87,10 +163,7 @@ void AutoDrumsAudioProcessor::releaseResources()
     engine.reset();
 }
 
-juce::AudioProcessorEditor* AutoDrumsAudioProcessor::createEditor()
-{
-    return new AutoDrumsAudioProcessorEditor (*this);
-}
+
 
 bool AutoDrumsAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -110,16 +183,142 @@ void AutoDrumsAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     if (position.hasValue() && position->getBpm().hasValue())
         lastKnownBpm.store (*position->getBpm());
 
+    hostPlaying.store (position.hasValue() && position->getIsPlaying());
+
+    std::bitset<DrumEngine::laneCount> locked;
+    if (! ad::gate::newLanes (unlocked.load()))
+        for (auto l : { DrumLane::rim, DrumLane::shaker, DrumLane::tom }) locked.set ((size_t) l);
+    engine.setLockedMask (locked);
+
     engine.setFallbackBpm (lastKnownBpm.load());
     engine.render (buffer, midi, position.hasValue() ? &*position : nullptr, enabled);
 
     buffer.applyGain (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()));
+
+    // DRUM FINDER audition (after the output gain, so it's always heard at the same level)
+    if (previewData != nullptr)
+    {
+        const auto& p = *previewData;
+        const int len = p.getNumSamples();
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+        {
+            const auto idx = (int) previewPos;
+            if (idx + 1 >= len) { previewData.reset(); break; }   // ends on the audio thread: data is kept alive by `retired`
+            const auto frac = (float) (previewPos - idx);
+            const float fade = idx < 32 ? (float) idx / 32.0f : 1.0f;
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            {
+                const auto* src = p.getReadPointer (juce::jmin (ch, p.getNumChannels() - 1));
+                buffer.addSample (ch, i, (src[idx] + (src[idx + 1] - src[idx]) * frac) * previewGain * fade);
+            }
+            previewPos += previewStep;
+        }
+    }
 }
 
 bool AutoDrumsAudioProcessor::loadSample (DrumLane lane, const juce::File& file)
 {
+    DrumEngine::SampleSlot slot;
+    if (! DrumEngine::decodeFile (formats, file, slot))   // disk + decode with no lock held
+        return false;
+    std::shared_ptr<const juce::AudioBuffer<float>> old;
+    {
+        const juce::ScopedLock lock (engineLock);
+        old = engine.installSlot (lane, std::move (slot));
+    }
+    retire (std::move (old));
+    return true;
+}
+
+bool AutoDrumsAudioProcessor::previewFile (const juce::File& file, float gainDb)
+{
+    DrumEngine::SampleSlot slot;
+    if (! DrumEngine::decodeFile (formats, file, slot))
+        return false;
+    retire (slot.data);   // the audio thread may drop its reference: never free there
     const juce::ScopedLock lock (engineLock);
-    return engine.loadSample (lane, file);
+    previewData = slot.data;
+    previewPos = 0.0;
+    previewStep = slot.sourceRate / juce::jmax (1.0, sampleRate);
+    previewGain = juce::Decibels::decibelsToGain (gainDb);
+    return true;
+}
+
+void AutoDrumsAudioProcessor::stopPreview()
+{
+    const juce::ScopedLock lock (engineLock);
+    previewData.reset();
+}
+
+int AutoDrumsAudioProcessor::shuffleKit (juce::Random& rng)
+{
+    if (! ad::gate::shuffleKit (unlocked.load())) return 0;
+    auto snap = library->snapshot();
+    const DrumLane lanes[] { DrumLane::kick, DrumLane::snare, DrumLane::clap, DrumLane::closedHat, DrumLane::openHat };
+    std::vector<df::DrumLibrary::KitLane> req;
+    for (auto l : lanes)
+    {
+        df::DrumLibrary::KitLane k;
+        k.cat = laneCategory (l);
+        k.current = snap->find (getSamplePath (l));
+        k.keep = isLaneKept ((int) l);
+        req.push_back (k);
+    }
+    const auto picks = library->shuffleKit (*snap, req, unlocked.load(), rng);
+    int changed = 0;
+    for (size_t i = 0; i < picks.size(); ++i)
+        if (! req[i].keep && picks[i] >= 0 && picks[i] != req[i].current)
+            if (loadSample (lanes[i], juce::File (snap->entries[(size_t) picks[i]].path)))
+            {
+                library->addRecent (snap->entries[(size_t) picks[i]].path);
+                ++changed;
+            }
+    return changed;
+}
+
+juce::StringArray AutoDrumsAudioProcessor::exportKit (const juce::File& directory)
+{
+    juce::StringArray files;
+    if (! ad::gate::kitDrag (unlocked.load()) || ! directory.createDirectory()) return files;
+    const juce::ScopedLock lock (engineLock);
+    syncEngineSettingsForRenderLocked();
+    for (auto lane : displayLanes())
+    {
+        if (! engine.hasSample (lane) || ! engine.laneHasActiveSteps (lane)) continue;
+        juce::MemoryBlock wav;
+        if (! engine.writeSampleAsWav (lane, wav)) continue;
+        const auto f = directory.getChildFile ("AutoDrums Kit - " + laneDisplayName (lane) + " - "
+                                               + juce::File::createLegalFileName (engine.getSampleName (lane)) + ".wav");
+        if (f.replaceWithData (wav.getData(), wav.getSize())) files.add (f.getFullPathName());
+    }
+    const auto loop = directory.getChildFile ("AutoDrums Kit - Loop " + juce::String (juce::roundToInt (lastKnownBpm.load())) + " BPM.wav");
+    if (engine.exportAudioLoop (loop, lastKnownBpm.load())) files.add (loop.getFullPathName());
+    return files;
+}
+
+void AutoDrumsAudioProcessor::toggleSoloLane (int lane)
+{
+    const juce::ScopedLock lock (engineLock);
+    if (lane >= 0 && lane < DrumEngine::laneCount) soloMask.flip ((size_t) lane);
+    engine.setSoloMask (soloMask);
+}
+
+void AutoDrumsAudioProcessor::toggleMuteLane (int lane)
+{
+    const juce::ScopedLock lock (engineLock);
+    if (lane >= 0 && lane < DrumEngine::laneCount) muteMask.flip ((size_t) lane);
+    engine.setMuteMask (muteMask);
+}
+
+int AutoDrumsAudioProcessor::currentBars() const
+{
+    static constexpr int barsByChoice[] { 1, 2, 4, 8 };
+    return barsByChoice[juce::jlimit (0, 3, (int) apvts.getRawParameterValue ("bars")->load())];
+}
+
+GrooveStyle AutoDrumsAudioProcessor::currentStyle() const
+{
+    return currentStyleIndex() == 1 ? GrooveStyle::speedGarage : GrooveStyle::house;
 }
 
 bool AutoDrumsAudioProcessor::importTemplatePackage (const juce::File& file)
@@ -167,6 +366,7 @@ bool AutoDrumsAudioProcessor::exportMidiPattern (const juce::File& file)
 {
     const juce::ScopedLock lock (engineLock);
     syncEngineSettingsForRenderLocked();
+    engine.setMidiTrackName ("AutoDrums - " + styles::get (currentStyleIndex()).name);
     return engine.exportMidiPattern (file);
 }
 
@@ -216,22 +416,312 @@ juce::StringArray AutoDrumsAudioProcessor::exportAudioStems (const juce::File& d
     return files;
 }
 
+void AutoDrumsAudioProcessor::setParam (const char* id, float value)
+{
+    if (auto* p = apvts.getParameter (id))
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->convertTo0to1 (value));
+        p->endChangeGesture();
+    }
+}
+
+int AutoDrumsAudioProcessor::currentStyleIndex() const
+{
+    return juce::jlimit (0, styles::numStyles() - 1, (int) std::lround (apvts.getRawParameterValue ("style")->load()));
+}
+
+styles::Params AutoDrumsAudioProcessor::patternParams() const
+{
+    styles::Params p;
+    p.style = currentStyleIndex();
+    p.bars = currentBars();
+    p.fills = (int) std::lround (apvts.getRawParameterValue ("fills")->load());
+    p.density = apvts.getRawParameterValue ("density")->load();
+    p.amount = apvts.getRawParameterValue ("amount")->load();
+    p.variation = apvts.getRawParameterValue ("variation")->load();
+    p.keep = keepMask;
+    return p;
+}
+
 void AutoDrumsAudioProcessor::randomizeMovementPattern()
 {
-    const juce::ScopedLock lock (engineLock);
-    randomSeed = randomSeed * 1664525u + 1013904223u;
-    engine.setStyle (GrooveStyle::house);
-    setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
-    engine.setDensity (apvts.getRawParameterValue ("density")->load());
-    engine.setVariation (apvts.getRawParameterValue ("variation")->load());
-    engine.randomizeMovement (randomSeed);
+    if (history.empty()) pushHistory ("Start");
+    {
+        const juce::ScopedLock lock (engineLock);
+        randomSeed = randomSeed * 1664525u + 1013904223u;
+        setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
+        auto p = patternParams();
+        p.seed = randomSeed;
+        styles::generate (engine, p);
+    }
+    pushHistory ("RANDOM " + styles::get (currentStyleIndex()).name + " " + juce::String (juce::roundToInt (apvts.getRawParameterValue ("amount")->load() * 100)) + "%");
 }
 
 void AutoDrumsAudioProcessor::applyCurrentStylePattern()
 {
+    if (history.empty()) pushHistory ("Start");
+    {
+        const juce::ScopedLock lock (engineLock);
+        setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
+        auto p = patternParams();
+        p.seed = 1u + (juce::uint32) p.style * 1000u;
+        styles::generate (engine, p);
+    }
+    pushHistory (styles::get (currentStyleIndex()).name);
+}
+
+void AutoDrumsAudioProcessor::mutatePattern()
+{
+    if (history.empty()) pushHistory ("Start");
+    {
+        const juce::ScopedLock lock (engineLock);
+        randomSeed = randomSeed * 1664525u + 1013904223u;
+        auto p = patternParams();
+        p.seed = randomSeed;
+        styles::mutate (engine, p);
+    }
+    pushHistory ("MUTATE");
+}
+
+void AutoDrumsAudioProcessor::rollLane (DrumLane lane)
+{
+    if (history.empty()) pushHistory ("Start");
+    {
+        const juce::ScopedLock lock (engineLock);
+        randomSeed = randomSeed * 1664525u + 1013904223u;
+        auto p = patternParams();
+        p.seed = randomSeed;
+        p.keep.reset();
+        p.onlyLane = (int) lane;
+        styles::generate (engine, p);
+    }
+    pushHistory ("DICE " + laneDisplayName (lane));
+}
+
+bool AutoDrumsAudioProcessor::setStyleIndex (int style)
+{
+    if (! ad::gate::style (style, unlocked.load())) return false;
+    setParam ("style", (float) style);
+    {
+        const juce::ScopedLock lock (engineLock);
+        styles::applySwing (engine, style, keepMask);
+    }
+    applyCurrentStylePattern();
+    return true;
+}
+
+int AutoDrumsAudioProcessor::randomSounds (juce::Random& rng)
+{
+    if (! ad::gate::randomSounds (unlocked.load()) || ! ad::gate::drumFinder (unlocked.load())) return 0;
+    auto snap = library->snapshot();
+    int changed = 0;
+    for (auto lane : displayLanes())
+    {
+        if (isLaneKept ((int) lane) || laneLocked (lane) || ! engine.laneHasActiveSteps (lane)) continue;
+        const auto rows = library->list (*snap, laneCategory (lane), true, {}, df::DrumLibrary::all);
+        if (rows.empty()) continue;
+        const auto& e = snap->entries[(size_t) rows[(size_t) rng.nextInt ((int) rows.size())]];
+        if (loadSample (lane, juce::File (e.path))) { library->addRecent (e.path); ++changed; }
+    }
+    return changed;
+}
+
+// ── History ──────────────────────────────────────────────────────────────────
+AutoDrumsAudioProcessor::PatternSnap AutoDrumsAudioProcessor::capturePattern (const juce::String& label) const
+{
+    PatternSnap s;
+    s.label = label;
+    s.bars = (int) std::lround (apvts.getRawParameterValue ("bars")->load());
+    s.style = currentStyleIndex();
     const juce::ScopedLock lock (engineLock);
-    setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
-    engine.applyStylePattern (GrooveStyle::house);
+    s.steps.reserve ((size_t) DrumEngine::laneCount * DrumEngine::maxSteps);
+    for (int l = 0; l < DrumEngine::laneCount; ++l)
+        for (int i = 0; i < DrumEngine::maxSteps; ++i) s.steps.push_back (engine.getStep ((DrumLane) l, i));
+    return s;
+}
+
+void AutoDrumsAudioProcessor::restorePattern (const PatternSnap& s)
+{
+    if (s.steps.size() != (size_t) DrumEngine::laneCount * DrumEngine::maxSteps) return;
+    setParam ("bars", (float) s.bars);
+    const juce::ScopedLock lock (engineLock);
+    setPatternBarsFromChoice (s.bars);
+    for (int l = 0; l < DrumEngine::laneCount; ++l)
+        for (int i = 0; i < DrumEngine::maxSteps; ++i)
+        {
+            const auto& st = s.steps[(size_t) (l * DrumEngine::maxSteps + i)];
+            engine.setStep ((DrumLane) l, i, st.active, st.velocity);
+        }
+}
+
+void AutoDrumsAudioProcessor::pushHistory (const juce::String& label)
+{
+    if (historyPos + 1 < (int) history.size()) history.erase (history.begin() + historyPos + 1, history.end());
+    history.push_back (capturePattern (label));
+    while ((int) history.size() > historyMax) history.erase (history.begin());
+    historyPos = (int) history.size() - 1;
+}
+
+bool AutoDrumsAudioProcessor::undo()
+{
+    if (! canUndo()) return false;
+    restorePattern (history[(size_t) --historyPos]);
+    return true;
+}
+
+bool AutoDrumsAudioProcessor::redo()
+{
+    if (! canRedo()) return false;
+    restorePattern (history[(size_t) ++historyPos]);
+    return true;
+}
+
+void AutoDrumsAudioProcessor::restoreHistory (int i)
+{
+    if (i < 0 || i >= (int) history.size()) return;
+    historyPos = i;
+    restorePattern (history[(size_t) i]);
+}
+
+static juce::File favouritesFile() { return df::DrumLibrary::dataDir().getChildFile ("favourite_patterns.xml"); }
+
+void AutoDrumsAudioProcessor::saveFavourite()
+{
+    auto xml = juce::XmlDocument::parse (favouritesFile());
+    if (xml == nullptr) xml = std::make_unique<juce::XmlElement> ("AutoDrumsFavourites");
+    const auto s = capturePattern (styles::get (currentStyleIndex()).name + " " + juce::Time::getCurrentTime().formatted ("%d %b %H:%M"));
+    auto* e = xml->createNewChildElement ("pattern");
+    e->setAttribute ("label", s.label);
+    e->setAttribute ("bars", s.bars);
+    e->setAttribute ("style", s.style);
+    juce::String bits, vel;
+    for (auto& st : s.steps) { bits << (st.active ? "1" : "0"); vel << juce::String (juce::roundToInt (st.velocity * 99.0f)).paddedLeft ('0', 2); }
+    e->setAttribute ("steps", bits);
+    e->setAttribute ("vel", vel);
+    while (xml->getNumChildElements() > 50) xml->removeChildElement (xml->getChildElement (0), true);
+    favouritesFile().getParentDirectory().createDirectory();
+    xml->writeTo (favouritesFile());
+}
+
+std::vector<AutoDrumsAudioProcessor::PatternSnap> AutoDrumsAudioProcessor::loadFavourites() const
+{
+    std::vector<PatternSnap> out;
+    auto xml = juce::XmlDocument::parse (favouritesFile());
+    if (xml == nullptr) return out;
+    const int n = DrumEngine::laneCount * DrumEngine::maxSteps;
+    for (auto* e : xml->getChildIterator())
+    {
+        PatternSnap s;
+        s.label = e->getStringAttribute ("label");
+        s.bars = e->getIntAttribute ("bars", 3);
+        s.style = e->getIntAttribute ("style");
+        const auto bits = e->getStringAttribute ("steps"), vel = e->getStringAttribute ("vel");
+        if (bits.length() != n) continue;
+        for (int i = 0; i < n; ++i)
+            s.steps.push_back ({ bits[i] == '1', vel.substring (i * 2, i * 2 + 2).getIntValue() / 99.0f });
+        out.push_back (std::move (s));
+    }
+    return out;
+}
+
+// ── Presets ──────────────────────────────────────────────────────────────────
+bool AutoDrumsAudioProcessor::presetAllowed (int i) const
+{
+    const auto& pr = styles::preset (i);
+    return unlocked.load() || (ad::gate::style (pr.style, false) && styles::presetIndexInStyle (i) < ad::gate::freePresetsPerStyle);
+}
+
+bool AutoDrumsAudioProcessor::applyPreset (int i)
+{
+    if (! presetAllowed (i)) return false;
+    const auto& pr = styles::preset (i);
+    static constexpr int barsChoice[] { 0, 0, 1, 1, 2, 2, 2, 2, 3 };
+    setParam ("style", (float) pr.style);
+    setParam ("bars", (float) barsChoice[juce::jlimit (1, 8, pr.bars)]);
+    setParam ("density", pr.density);
+    setParam ("amount", pr.amount);
+    setParam ("variation", pr.variation);
+    setParam ("fills", (float) pr.fills);
+    if (history.empty()) pushHistory ("Start");
+    {
+        const juce::ScopedLock lock (engineLock);
+        setPatternBarsFromChoice (barsChoice[juce::jlimit (1, 8, pr.bars)]);
+        auto p = patternParams();
+        p.seed = pr.seed;
+        styles::generate (engine, p);
+        styles::applySwing (engine, pr.style, keepMask);
+    }
+    if (pr.kit > 0)
+    {
+        const juce::ScopedLock lock (engineLock);
+        struct K { DrumLane lane; const void* data; int size; const char* name; };
+        const std::vector<K> house {
+            { DrumLane::kick, BinaryData::kick_909_a_wav, BinaryData::kick_909_a_wavSize, "Kick - 909 - A" },
+            { DrumLane::clap, BinaryData::clap_909_f_wav, BinaryData::clap_909_f_wavSize, "Clap - 909 - F" },
+            { DrumLane::snare, BinaryData::snare_garagey_ds_wav, BinaryData::snare_garagey_ds_wavSize, "Snare - Garagey - D#" },
+            { DrumLane::openHat, BinaryData::open_hat_909_a_wav, BinaryData::open_hat_909_a_wavSize, "Open Hat - 909 - A" },
+            { DrumLane::closedHat, BinaryData::closed_hat_crispy_808_b_wav, BinaryData::closed_hat_crispy_808_b_wavSize, "Closed Hat - Crispy 808 - B" },
+            { DrumLane::crash, BinaryData::crash_909_long_b_wav, BinaryData::crash_909_long_b_wavSize, "Crash - 909 Long - B" } };
+        // Sam's own Video Game Jungle Drum Kit one-shots (built in)
+        const std::vector<K> jungle {
+            { DrumLane::kick, pr.style == 8 ? BinaryData::jungle_kick_big_beat_wav : BinaryData::jungle_kick_short_punch_wav,
+                              pr.style == 8 ? BinaryData::jungle_kick_big_beat_wavSize : BinaryData::jungle_kick_short_punch_wavSize,
+                              pr.style == 8 ? "Night Racer Kick 01 - Big Beat" : "Classic Kick 01 - Short Punch" },
+            { DrumLane::snare, BinaryData::jungle_snare_pitched_crack_wav, BinaryData::jungle_snare_pitched_crack_wavSize, "Classic Snare 01 - Pitched Crack" },
+            { DrumLane::clap, BinaryData::jungle_snare_tight_wav, BinaryData::jungle_snare_tight_wavSize, "Night Racer Snare 01 - Tight" },
+            { DrumLane::closedHat, BinaryData::jungle_hat_closed_tick_wav, BinaryData::jungle_hat_closed_tick_wavSize, "Classic Hat 01 - Closed Tick" },
+            { DrumLane::openHat, BinaryData::jungle_hat_open_short_wav, BinaryData::jungle_hat_open_short_wavSize, "Classic Hat 07 - Open Short" },
+            { DrumLane::crash, BinaryData::jungle_ride_tip_wav, BinaryData::jungle_ride_tip_wavSize, "Classic Ride 01 - Tip" } };
+        for (auto& k : pr.kit == 2 ? jungle : house)
+            if (! isLaneKept ((int) k.lane))
+                engine.loadSampleFromMemory (k.lane, k.data, (size_t) k.size, k.name);
+    }
+
+    // a matching kit from DRUM FINDER (upgrade): the preset's search per main lane, then the dice vary it
+    if (juce::String (pr.kitSearch).isNotEmpty() && ad::gate::drumFinder (unlocked.load()))
+    {
+        auto snap = library->snapshot();
+        juce::Random rng ((juce::int64) pr.seed);
+        for (auto lane : { DrumLane::kick, DrumLane::clap, DrumLane::snare, DrumLane::closedHat, DrumLane::openHat, DrumLane::rim, DrumLane::shaker, DrumLane::percussion })
+        {
+            if (isLaneKept ((int) lane) || laneLocked (lane)) continue;
+            auto rows = library->list (*snap, laneCategory (lane), true, pr.kitSearch, df::DrumLibrary::all);
+            if (rows.empty()) continue;
+            loadSample (lane, juce::File (snap->entries[(size_t) rows[(size_t) rng.nextInt ((int) rows.size())]].path));
+        }
+    }
+    lastPreset = i;
+    pushHistory (juce::String ("PRESET ") + pr.name);
+    return true;
+}
+
+juce::File AutoDrumsAudioProcessor::userPresetDir()
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("99Hertz/AutoDrums/Presets");
+}
+
+juce::Array<juce::File> AutoDrumsAudioProcessor::userPresets() const
+{
+    auto a = userPresetDir().findChildFiles (juce::File::findFiles, false, "*.autodrums");
+    a.sort();
+    return a;
+}
+
+bool AutoDrumsAudioProcessor::saveUserPreset (const juce::String& name)
+{
+    if (! ad::gate::userPresets (unlocked.load()) || name.trim().isEmpty()) return false;
+    userPresetDir().createDirectory();
+    return exportTemplatePackage (userPresetDir().getChildFile (juce::File::createLegalFileName (name.trim()) + ".autodrums"));
+}
+
+bool AutoDrumsAudioProcessor::loadUserPreset (const juce::File& f)
+{
+    if (! ad::gate::userPresets (unlocked.load())) return false;
+    if (history.empty()) pushHistory ("Start");
+    const bool ok = importTemplatePackage (f);
+    if (ok) pushHistory ("PRESET " + f.getFileNameWithoutExtension());
+    return ok;
 }
 
 void AutoDrumsAudioProcessor::setPatternBarsFromChoice (int choiceIndex)
@@ -242,12 +732,17 @@ void AutoDrumsAudioProcessor::setPatternBarsFromChoice (int choiceIndex)
 
 void AutoDrumsAudioProcessor::syncEngineSettingsForRenderLocked()
 {
-    engine.setStyle (GrooveStyle::house);
+    engine.setStyle (currentStyle());
     setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
     engine.setDensity (apvts.getRawParameterValue ("density")->load());
     engine.setVariation (apvts.getRawParameterValue ("variation")->load());
     engine.setSoloMask (soloMask);
     engine.setMuteMask (muteMask);
+    std::bitset<DrumEngine::laneCount> locked;
+    if (! ad::gate::newLanes (unlocked.load()))
+        for (auto l : { DrumLane::rim, DrumLane::shaker, DrumLane::tom }) locked.set ((size_t) l);
+    engine.setLockedMask (locked);
+    engine.setExportGainDb (apvts.getRawParameterValue ("output")->load());
 }
 
 juce::String AutoDrumsAudioProcessor::getSoloLabel() const
@@ -269,7 +764,7 @@ void AutoDrumsAudioProcessor::loadDefaultSamples()
     for (auto lane = 0; lane < DrumEngine::laneCount; ++lane)
         loadFactorySampleForLane (engine, (DrumLane) lane);
 
-    defaultsLoaded = true;
+
 }
 
 void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
@@ -285,7 +780,7 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     auto* samples = xml->createNewChildElement ("samples");
     juce::XmlElement* embeddedSamples = nullptr;
     auto* pattern = xml->createNewChildElement ("pattern");
-    xml->setAttribute ("autoDrumsStateVersion", 6);
+    xml->setAttribute ("autoDrumsStateVersion", 7);
 
     for (auto lane = 0; lane < DrumEngine::laneCount; ++lane)
     {
@@ -350,11 +845,14 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     juce::String soloBits;
     juce::String muteBits;
+    juce::String keepBits;
     for (int lane = 0; lane < DrumEngine::laneCount; ++lane)
     {
         soloBits << (soloMask.test ((size_t) lane) ? "1" : "0");
         muteBits << (muteMask.test ((size_t) lane) ? "1" : "0");
+        keepBits << (keepMask.test ((size_t) lane) ? "1" : "0");
     }
+    xml->setAttribute ("keepMask", keepBits);
 
     xml->setAttribute ("soloMask", soloBits);
     xml->setAttribute ("soloLane", firstSoloLane (soloMask));
@@ -438,6 +936,11 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
 
         engine.setMuteMask (muteMask);
 
+        keepMask.reset();
+        const auto keepBits = xml->getStringAttribute ("keepMask");
+        for (int lane = 0; lane < DrumEngine::laneCount && lane < keepBits.length(); ++lane)
+            keepMask.set ((size_t) lane, keepBits[(int) lane] == '1');
+
         if (auto* samples = xml->getChildByName ("samples"))
         {
             for (auto lane = 0; lane < DrumEngine::laneCount; ++lane)
@@ -481,6 +984,9 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
                 else if (id == laneId (DrumLane::extra2)) lane = DrumLane::extra2;
                 else if (id == laneId (DrumLane::extra3)) lane = DrumLane::extra3;
                 else if (id == laneId (DrumLane::extra4)) lane = DrumLane::extra4;
+                else if (id == laneId (DrumLane::rim)) lane = DrumLane::rim;
+                else if (id == laneId (DrumLane::shaker)) lane = DrumLane::shaker;
+                else if (id == laneId (DrumLane::tom)) lane = DrumLane::tom;
                 else known = false;
 
                 if (! known)
@@ -518,6 +1024,11 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
                     engine.setLaneDecayMs ((DrumLane) lane, 100.0f);
             }
         }
+        // Sessions from 1.x had no RIM / SHAKER / TOM lanes: open them empty so the beat sounds exactly as saved.
+        if (stateVersion < 7)
+            for (auto l : { DrumLane::rim, DrumLane::shaker, DrumLane::tom })
+                for (int step = 0; step < DrumEngine::maxSteps; ++step)
+                    engine.setStep (l, step, false, 0.0f);
     }
 }
 
@@ -536,6 +1047,9 @@ const char* AutoDrumsAudioProcessor::laneId (DrumLane lane)
         case DrumLane::extra2:       return "extra_2";
         case DrumLane::extra3:       return "extra_3";
         case DrumLane::extra4:       return "extra_4";
+        case DrumLane::rim:          return "rim";
+        case DrumLane::shaker:       return "shaker";
+        case DrumLane::tom:          return "tom";
         case DrumLane::count:        break;
     }
 
@@ -550,7 +1064,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoDrumsAudioProcessor::cre
         juce::ParameterID { "generator", 1 }, "Generator", true));
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "bars", 1 }, "Bars", juce::StringArray { "1", "2", "4", "8" }, 0));
+        juce::ParameterID { "bars", 1 }, "Bars", juce::StringArray { "1", "2", "4", "8" }, 3));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "swing", 1 }, "Swing", juce::NormalisableRange<float> (0.0f, 0.65f, 0.01f), 0.18f));
@@ -563,6 +1077,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoDrumsAudioProcessor::cre
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "output", 1 }, "Output", juce::NormalisableRange<float> (-24.0f, 6.0f, 0.1f), -6.0f));
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "style", 2 }, "Style", juce::StringArray { "House", "Speed Garage", "UK Garage 2-Step", "Tech House", "Deep / Minimal",
+                                                                     "Breaks", "Jungle Rollers", "Jungle Choppy Break", "Jungle Steppers",
+                                                                     "Hard House", "Afro House", "Disco / R&B" }, 0));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "amount", 2 }, "Random Amount", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.35f));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "fills", 2 }, "Fills", juce::StringArray { "Off", "Every 4", "Every 8", "Auto" }, 3));
 
     return { params.begin(), params.end() };
 }

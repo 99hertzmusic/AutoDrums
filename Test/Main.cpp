@@ -1,0 +1,1146 @@
+// AutoDrums 2.0 offline tests.
+//   AutoDrumsTest <outdir> [train] [accuracy] [similar] [stress] [engine] [licence] [ui] [demo]
+// No section names = all except train / demo. Env: AUTODRUMS_DATA_DIR is set per section (temp library dirs).
+//   AUTODRUMS_KEY_TRIAL / AUTODRUMS_KEY_OTHER / AUTODRUMS_KEY_ALL: keys minted by ~/tools/99hertz-toolkit/licence.php
+#include <JuceHeader.h>
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "Finder/DrumAnalysis.h"
+#include "Finder/DrumLibrary.h"
+#include "Styles.h"
+#include <thread>
+#include <unistd.h>
+#include <map>
+
+static int fails = 0, passes = 0;
+static juce::String report;   // accuracy.md
+static void check (bool ok, const juce::String& what)
+{
+    (ok ? passes : fails)++;
+    std::printf ("%s %s\n", ok ? "  ok  " : "  FAIL", what.toRawUTF8());
+}
+static void line (const juce::String& s) { std::printf ("%s\n", s.toRawUTF8()); report << s << "\n"; }
+
+static const juce::File products = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Desktop/Business/Products");
+static const juce::File repo = juce::File (__FILE__).getParentDirectory().getParentDirectory();
+
+// ── Labelled data ────────────────────────────────────────────────────────────
+// Truth for Sam's kits = the folder Sam filed the sound in, with the file name deciding open / closed hats,
+// shakers filed under hats, and toms filed under percussion.
+static int truthFor (const juce::File& f)
+{
+    const auto p = f.getFullPathName();
+    const auto n = f.getFileNameWithoutExtension().toLowerCase();
+    const auto folder = f.getParentDirectory().getFileName().toLowerCase();
+    if (p.contains ("/Breaks/") || p.contains ("/Loops/") || n.contains ("demo")) return df::loop;
+    auto hat = [&] { return (n.contains ("open") || n.contains ("_oh_")) ? df::openHat : n.contains ("shaker") ? df::shaker : df::closedHat; };
+    if (folder == "kick" || folder == "kicks") return df::kick;
+    if (folder == "snare" || folder == "snares") return df::snare;
+    if (folder == "clap" || folder == "claps") return df::clap;
+    if (folder == "closed hat") return df::closedHat;
+    if (folder == "open hat") return df::openHat;
+    if (folder == "hats" || folder == "hi-hats") return hat();
+    if (folder == "rim shots") return df::rim;
+    if (folder == "shakers") return df::shaker;
+    if (folder == "bongos" || folder == "congas" || folder == "woodblocks" || folder == "metal") return df::perc;
+    if (folder == "percussion") return n.contains ("tom") ? df::tom : df::perc;
+    if (folder == "fx") return df::fx;
+    if (folder == "rides & crashes" || folder == "cymbals") return df::cymbal;
+    return -1;
+}
+
+struct Item { juce::File file; int truth; juce::String kit; df::Features feat; double seconds = 0; };
+
+static std::vector<Item> loadKits()
+{
+    std::vector<Item> out;
+    const std::pair<const char*, const char*> kits[] = {
+        { "House Drums Volume 1", "House Drums Vol 1" },
+        { "Video Game Jungle Drum Kit", "Video Game Jungle" },
+        { "Tech House Pack/Drums", "Tech House Pack" } };
+    for (auto& [dir, name] : kits)
+        for (auto& f : products.getChildFile (dir).findChildFiles (juce::File::findFiles, true, "*.wav;*.aif;*.aiff"))
+            if (const int t = truthFor (f); t >= 0) out.push_back ({ f, t, name, {}, 0 });
+    // the factory sounds that ship inside AutoDrums
+    const std::pair<const char*, int> factory[] = { { "kick_909_a", df::kick }, { "clap_909_f", df::clap }, { "snare_garagey_ds", df::snare },
+        { "open_hat_909_a", df::openHat }, { "closed_hat_crispy_808_b", df::closedHat }, { "crash_909_long_b", df::cymbal }, { "perc_baker_bongo_c", df::perc } };
+    for (auto& [n, t] : factory) out.push_back ({ repo.getChildFile ("Resources/DefaultSamples").getChildFile (juce::String (n) + ".wav"), t, "AutoDrums factory", {}, 0 });
+    return out;
+}
+
+// Splice: labelled by its own (very consistent) file + folder names. Only used to train / test the SOUND classifier.
+static std::vector<Item> loadSplice()
+{
+    std::vector<Item> out;
+    const auto root = df::DrumLibrary::spliceFolder();
+    if (! root.isDirectory()) return out;
+    for (auto& f : root.findChildFiles (juce::File::findFiles, true, "*.wav;*.aif;*.aiff"))
+    {
+        const auto h = df::classifyName (f.getFullPathName());
+        if (h.cat < 0 || h.loopWord || h.genericHat || h.level > 1) continue;
+        out.push_back ({ f, h.cat, "Splice", {}, 0 });
+    }
+    return out;
+}
+
+static void analyseAll (std::vector<Item>& items)
+{
+    std::atomic<size_t> next { 0 };
+    std::vector<std::thread> pool;
+    for (int w = 0; w < 10; ++w)
+        pool.emplace_back ([&]
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            for (size_t k; (k = next.fetch_add (1)) < items.size();)
+                df::analyseFile (fm, items[k].file, items[k].feat, items[k].seconds);
+        });
+    for (auto& t : pool) t.join();
+}
+
+static std::vector<std::pair<int, df::Features>> trainingSet (const std::vector<Item>& a, const juce::String& excludeKit = {})
+{
+    std::vector<std::pair<int, df::Features>> d;
+    for (auto& i : a)
+        if (i.feat.valid && i.truth >= 0 && i.truth < df::numAudioCats && i.kit != excludeKit && i.seconds <= df::maxOneShotSeconds)
+            d.push_back ({ i.truth, i.feat });
+    return d;
+}
+
+static void writeCentroids (const df::Model& m)
+{
+    juce::String s;
+    s << "// GENERATED by `AutoDrumsTest <out> train` (Test/Main.cpp) on " << juce::Time::getCurrentTime().toString (true, false) << ". Do not edit by hand.\n"
+      << "// Learned from labelled one-shots: Sam's kits (House Drums Vol 1, Video Game Jungle, Tech House Pack, the factory sounds)\n"
+      << "// + the Splice folder labelled by its file names. Per category: the average (z-scored) feature vector and its spread.\n"
+      << "// Included inside namespace df by DrumAnalysis.cpp.\nnamespace centroids\n{\n";
+    auto row = [] (const float* v, int n) { juce::String r ("{ "); for (int i = 0; i < n; ++i) r << juce::String (v[i], 5) << "f" << (i + 1 < n ? ", " : " }"); return r; };
+    s << "inline constexpr float globalMean[numFeat] " << row (m.globalMean, df::numFeat) << ";\n";
+    s << "inline constexpr float globalSd[numFeat] " << row (m.globalSd, df::numFeat) << ";\n";
+    s << "inline constexpr int count[numAudioCats] { ";
+    for (int c = 0; c < df::numAudioCats; ++c) s << m.count[c] << (c + 1 < df::numAudioCats ? ", " : " };\n");
+    s << "inline constexpr float mean[numAudioCats][numFeat] {\n";
+    for (int c = 0; c < df::numAudioCats; ++c) s << "    " << row (m.mean[c], df::numFeat) << ",   // " << df::catLabel (c) << "\n";
+    s << "};\ninline constexpr float sd[numAudioCats][numFeat] {\n";
+    for (int c = 0; c < df::numAudioCats; ++c) s << "    " << row (m.sd[c], df::numFeat) << ",\n";
+    s << "};\n}\n";
+    repo.getChildFile ("Source/Finder/Centroids.h").replaceWithText (s);
+}
+
+static void train()
+{
+    std::printf ("\n== train ==\n");
+    auto kits = loadKits(), splice = loadSplice();
+    analyseAll (kits); analyseAll (splice);
+    auto all = kits; all.insert (all.end(), splice.begin(), splice.end());
+    df::Model m;
+    df::trainModel (m, trainingSet (all));
+    writeCentroids (m);
+    std::printf ("trained on %d one-shots (%d Sam, %d Splice). Rebuild to use.\n", (int) trainingSet (all).size(), (int) trainingSet (kits).size(), (int) trainingSet (splice).size());
+}
+
+// ── Accuracy ─────────────────────────────────────────────────────────────────
+struct Tally
+{
+    int n[df::numCats] {}, ok[df::numCats] {};
+    int conf[df::numCats][df::numCats] {};
+    void add (int truth, int got) { ++n[truth]; if (truth == got) ++ok[truth]; ++conf[truth][juce::jlimit (0, df::numCats - 1, got)]; }
+    int total() const { int t = 0; for (auto v : n) t += v; return t; }
+    int right() const { int t = 0; for (auto v : ok) t += v; return t; }
+    void print (const juce::String& title) const
+    {
+        line ("\n### " + title);
+        line (juce::String ("Overall: ") + juce::String (right()) + " / " + juce::String (total()) + " = " + juce::String (100.0 * right() / juce::jmax (1, total()), 1) + " %\n");
+        line ("| Category | Sounds | Right | Accuracy | Most often confused with |");
+        line ("|---|---:|---:|---:|---|");
+        for (int c = 0; c < df::numCats; ++c)
+        {
+            if (n[c] == 0) continue;
+            int worst = -1, wc = 0;
+            for (int d = 0; d < df::numCats; ++d) if (d != c && conf[c][d] > wc) { wc = conf[c][d]; worst = d; }
+            line ("| " + juce::String (df::catLabel (c)) + " | " + juce::String (n[c]) + " | " + juce::String (ok[c]) + " | "
+                  + juce::String (juce::roundToInt (100.0 * ok[c] / n[c])) + " % | " + (worst >= 0 ? juce::String (df::catLabel (worst)) + " (" + juce::String (wc) + ")" : juce::String ("-")) + " |");
+        }
+    }
+};
+
+static void accuracy()
+{
+    std::printf ("\n== classifier accuracy ==\n");
+    auto kits = loadKits(), splice = loadSplice();
+    analyseAll (kits); analyseAll (splice);
+    line ("# DRUM FINDER classifier accuracy (" + juce::Time::getCurrentTime().toString (true, false) + ")");
+    line ("\nTest set: Sam's own kits, labelled by the folder each sound is filed in: " + juce::String ((int) kits.size()) + " sounds "
+          "(House Drums Vol 1, Video Game Jungle Drum Kit, Tech House Pack, the 7 factory sounds). Breaks / loops / demos count as Loops.");
+
+    // A. the real thing: name + sound
+    Tally full;
+    for (auto& i : kits) full.add (i.truth, df::classify (i.file.getFullPathName(), i.feat, i.seconds).cat);
+    full.print ("A. As shipped (file names + sound), Sam's kits");
+    check (100.0 * full.right() / full.total() >= 90.0, "name + sound accuracy on Sam's kits >= 90 % (" + juce::String (100.0 * full.right() / full.total(), 1) + " %)");
+
+    // B. sound only, honest: leave each kit out of training
+    Tally sound;
+    std::map<juce::String, bool> kitNames;
+    for (auto& i : kits) kitNames[i.kit] = true;
+    auto all = kits; all.insert (all.end(), splice.begin(), splice.end());
+    for (auto& [kit, _] : kitNames)
+    {
+        df::Model m;
+        df::trainModel (m, trainingSet (all, kit));
+        for (auto& i : kits)
+            if (i.kit == kit && i.truth < df::numAudioCats && i.feat.valid)
+                sound.add (i.truth, df::classifyAudio (i.feat, m));
+    }
+    sound.print ("B. Sound only (names hidden), each kit left out of training, one-shots only");
+    check (100.0 * sound.right() / juce::jmax (1, sound.total()) >= 50.0, "sound-only accuracy (kit held out) >= 50 % (" + juce::String (100.0 * sound.right() / juce::jmax (1, sound.total()), 1) + " %)");
+
+    // C. sound only on Splice, 5-fold
+    if (! splice.empty())
+    {
+        Tally sp;
+        for (int fold = 0; fold < 5; ++fold)
+        {
+            std::vector<std::pair<int, df::Features>> tr;
+            for (size_t k = 0; k < splice.size(); ++k)
+                if ((int) (k % 5) != fold && splice[k].feat.valid && splice[k].seconds <= 4.0) tr.push_back ({ splice[k].truth, splice[k].feat });
+            for (auto& i : kits) if (i.feat.valid && i.truth < df::numAudioCats) tr.push_back ({ i.truth, i.feat });
+            df::Model m; df::trainModel (m, tr);
+            for (size_t k = 0; k < splice.size(); ++k)
+                if ((int) (k % 5) == fold && splice[k].feat.valid && splice[k].seconds <= 4.0 && splice[k].truth < df::numAudioCats)
+                    sp.add (splice[k].truth, df::classifyAudio (splice[k].feat, m));
+        }
+        sp.print ("C. Sound only on the Splice folder (" + juce::String ((int) splice.size()) + " files its names label), 5-fold");
+    }
+
+    // D. hats with a plain "hat" name: does the sound pick closed vs open right?
+    int hn = 0, hok = 0;
+    for (auto& i : kits)
+        if ((i.truth == df::closedHat || i.truth == df::openHat) && df::classifyName (i.file.getFullPathName()).genericHat)
+        { ++hn; if (df::classify (i.file.getFullPathName(), i.feat, i.seconds).cat == i.truth) ++hok; }
+    line ("\n### D. Hats named only \"hat\": closed / open picked by the sound: " + juce::String (hok) + " / " + juce::String (hn));
+
+    // name rules on tricky real names
+    const std::pair<const char*, int> names[] = {
+        { "/x/DBM_CK_KICK_13.wav", df::kick }, { "/x/Hats/Classic Hat 09 - Open 11k.wav", df::openHat },
+        { "/x/Hi-Hats/th_oh_short.wav", df::openHat }, { "/x/Rim Shots/th_crossstick.wav", df::rim },
+        { "/x/Shakers/th_tambourine.wav", df::shaker }, { "/x/SFX/OS_SFX_Rise_Cymbal.wav", df::fx },
+        { "/x/Bass_Shot/TSP_PPSG_bass_synth_starter_womp_Fmin.wav", df::other }, { "/x/Percussion/Cartridge Tom 01 - Low Echo.wav", df::tom },
+        { "/x/vocals/oh_yeah_vocal.wav", df::other }, { "/x/One Shots/Kick/Kick 1.wav", df::kick },
+        { "/x/Drums/Claps/th_clap_snappy.wav", df::clap }, { "/x/Kit_5_126_BPM_Cmaj/23_Downlift.wav", df::fx },
+        { "/x/909/BD909_Long.wav", df::kick }, { "/x/samples/SnareRoll_01.wav", df::snare }, { "/x/Cymbals/RideBell.wav", df::cymbal } };
+    for (auto& [p, want] : names)
+        check (df::classifyName (p).cat == want, juce::String ("name rule: ") + juce::File (p).getFileName() + " -> " + df::catLabel (want)
+               + " (got " + (df::classifyName (p).cat >= 0 ? df::catLabel (df::classifyName (p).cat) : "nothing") + ")");
+    check (df::classifyName ("/x/Loops/Full Loop 1.wav").loopWord, "\"Full Loop 1\" is a loop word");
+}
+
+// ── SIMILAR ──────────────────────────────────────────────────────────────────
+static juce::AudioBuffer<float> readMono (const juce::File& f, double& sr)
+{
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f));
+    juce::AudioBuffer<float> b (1, r != nullptr ? (int) r->lengthInSamples : 0);
+    if (r == nullptr) return b;
+    juce::AudioBuffer<float> t ((int) r->numChannels, (int) r->lengthInSamples);
+    r->read (&t, 0, t.getNumSamples(), 0, true, true);
+    b.clear();
+    for (int c = 0; c < t.getNumChannels(); ++c) b.addFrom (0, 0, t, c, 0, t.getNumSamples(), 1.0f / t.getNumChannels());
+    sr = r->sampleRate;
+    return b;
+}
+static juce::AudioBuffer<float> resample (const juce::AudioBuffer<float>& in, double ratio)
+{
+    const int n = (int) (in.getNumSamples() / ratio);
+    juce::AudioBuffer<float> o (1, juce::jmax (1, n));
+    for (int i = 0; i < n; ++i)
+    {
+        const double p = i * ratio; const int a = (int) p; const float fr = (float) (p - a);
+        const float x0 = in.getSample (0, juce::jmin (a, in.getNumSamples() - 1)), x1 = in.getSample (0, juce::jmin (a + 1, in.getNumSamples() - 1));
+        o.setSample (0, i, x0 + (x1 - x0) * fr);
+    }
+    return o;
+}
+
+static void similarTests()
+{
+    std::printf ("\n== SIMILAR ==\n");
+    auto kits = loadKits(), splice = loadSplice();
+    analyseAll (kits); analyseAll (splice);
+    std::vector<Item> pool;
+    for (auto& v : { &kits, &splice }) for (auto& i : *v) if (i.feat.valid && i.seconds <= 4.0) pool.push_back (i);
+    line ("\n# SIMILAR ranking\n\nPool: " + juce::String ((int) pool.size()) + " one-shots (Sam's kits + Splice).");
+
+    // 1. a processed copy (-6 dB, +0.5 semitone, 3 ms of silence in front, faint noise) finds its original first
+    int top1 = 0, top5 = 0, tested = 0;
+    juce::Random rng (7);
+    for (auto& seed : kits)
+    {
+        if (! seed.feat.valid || seed.truth == df::loop || seed.truth == df::fx || seed.seconds > 4.0) continue;
+        double sr = 44100; auto b = readMono (seed.file, sr);
+        if (b.getNumSamples() < 512) continue;
+        auto v = resample (b, std::pow (2.0, 0.5 / 12.0));
+        const int lead = (int) (0.003 * sr);
+        juce::AudioBuffer<float> w (1, v.getNumSamples() + lead); w.clear();
+        w.copyFrom (0, lead, v, 0, 0, v.getNumSamples());
+        w.applyGain (0.5f);
+        for (int i = 0; i < w.getNumSamples(); ++i) w.addSample (0, i, (rng.nextFloat() * 2.0f - 1.0f) * 0.005f);
+        const auto vf = df::analyse (w.getReadPointer (0), w.getNumSamples(), sr, w.getNumSamples() / sr);
+        std::vector<std::pair<float, juce::String>> d;
+        for (auto& p : pool) d.push_back ({ df::distance (vf, p.feat), p.file.getFullPathName() });
+        std::partial_sort (d.begin(), d.begin() + 5, d.end());
+        ++tested;
+        if (d[0].second == seed.file.getFullPathName()) ++top1;
+        for (int k = 0; k < 5; ++k) if (d[(size_t) k].second == seed.file.getFullPathName()) { ++top5; break; }
+    }
+    line ("\n- A processed copy of each of Sam's one-shots (-6 dB, +0.5 semitone, 3 ms later, faint noise) finds its original: first "
+          + juce::String (top1) + " / " + juce::String (tested) + ", in the top 5 " + juce::String (top5) + " / " + juce::String (tested));
+    check (tested > 0 && top5 >= tested * 0.8, "processed copy: original in the top 5 for >= 80 % (" + juce::String (top5) + " / " + juce::String (tested) + ")");
+
+    // 2. neighbours share the category (raw feature space, no category filter)
+    int same = 0, all = 0;
+    for (auto& seed : kits)
+    {
+        if (! seed.feat.valid || seed.truth >= df::numAudioCats) continue;
+        std::vector<std::pair<float, int>> d;
+        for (auto& p : kits) if (&p != &seed && p.feat.valid && p.truth < df::numAudioCats) d.push_back ({ df::distance (seed.feat, p.feat), p.truth });
+        const int k = juce::jmin (10, (int) d.size());
+        std::partial_sort (d.begin(), d.begin() + k, d.end());
+        for (int i = 0; i < k; ++i) { ++all; if (d[(size_t) i].second == seed.truth) ++same; }
+    }
+    line ("- Of the 10 nearest sounds to each of Sam's one-shots (no category filter at all), " + juce::String (juce::roundToInt (100.0 * same / juce::jmax (1, all)))
+          + " % are the same kind of drum. (In the plugin SIMILAR also keeps to the same category first.)");
+    check (same > all * 0.5, "nearest neighbours mostly the same category (" + juce::String (juce::roundToInt (100.0 * same / juce::jmax (1, all))) + " %)");
+
+    // 3. pitch order: +1, +3, +7 semitones move steadily further away
+    int mono = 0, triples = 0;
+    for (auto& seed : kits)
+    {
+        if (! seed.feat.valid || (seed.truth != df::kick && seed.truth != df::tom && seed.truth != df::perc)) continue;
+        double sr = 44100; auto b = readMono (seed.file, sr);
+        float dist[3]; int k = 0;
+        for (double st : { 1.0, 3.0, 7.0 })
+        {
+            auto v = resample (b, std::pow (2.0, st / 12.0));
+            dist[k++] = df::distance (seed.feat, df::analyse (v.getReadPointer (0), v.getNumSamples(), sr, v.getNumSamples() / sr));
+        }
+        ++triples;
+        if (dist[0] < dist[1] && dist[1] < dist[2]) ++mono;
+    }
+    line ("- Kicks / toms / percussion pitched up 1, 3 and 7 semitones get steadily further away: " + juce::String (mono) + " / " + juce::String (triples));
+    check (triples > 0 && mono >= triples * 0.7, "pitch distance grows with the interval for >= 70 % (" + juce::String (mono) + " / " + juce::String (triples) + ")");
+
+    // 4. the library's own SIMILAR (same category first, no duplicates, sorted)
+    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrumsTest-similar");
+    tmp.deleteRecursively();
+    setenv ("AUTODRUMS_DATA_DIR", tmp.getFullPathName().toRawUTF8(), 1);
+    {
+        df::DrumLibrary lib;
+        lib.addFolder (products.getChildFile ("House Drums Volume 1"));
+        lib.waitUntilIdle (60000);
+        auto s = lib.snapshot();
+        const int kick = s->byCat[df::kick].empty() ? -1 : s->byCat[df::kick][0];
+        auto r = lib.similar (*s, kick, 20, true);
+        bool sorted = true, sameCat = true;
+        for (size_t i = 0; i < r.size(); ++i)
+        {
+            if (i > 0 && r[i].second < r[i - 1].second) sorted = false;
+            if (i < 8 && s->entries[(size_t) r[i].first].cat != df::kick) sameCat = false;
+        }
+        check (r.size() == 20 && sorted, "library SIMILAR returns 20, nearest first");
+        check (sameCat, "  the kicks come first for a kick (" + juce::String ((int) s->byCat[df::kick].size()) + " kicks in the folder)");
+    }
+}
+
+// ── Indexer stress ───────────────────────────────────────────────────────────
+static void stress (const juce::File& outDir)
+{
+    std::printf ("\n== indexer stress ==\n");
+    juce::ignoreUnused (outDir);
+    auto base = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrumsTest-stress");
+    auto big = base.getChildFile ("library");
+    auto data = base.getChildFile ("data");
+    data.deleteRecursively();
+    setenv ("AUTODRUMS_DATA_DIR", data.getFullPathName().toRawUTF8(), 1);
+
+    // 50,000 files = hard links to Sam's one-shots (and Splice's), 100 per folder: real audio, no extra disk space
+    std::vector<juce::File> sources;
+    for (auto& i : loadKits()) if (i.truth != df::loop) sources.push_back (i.file);
+    if (auto sp = df::DrumLibrary::spliceFolder(); sp.isDirectory())
+        for (auto& f : sp.findChildFiles (juce::File::findFiles, true, "*.wav")) if (f.getSize() < 400000) sources.push_back (f);
+    const int target = 50000;
+    if (big.findChildFiles (juce::File::findFiles, true, "*.wav").size() != target)
+    {
+        big.deleteRecursively();
+        for (int i = 0; i < target; ++i)
+        {
+            const auto& src = sources[(size_t) (i % (int) sources.size())];
+            auto dir = big.getChildFile ("Pack " + juce::String (i / 2000).paddedLeft ('0', 2)).getChildFile ("Folder " + juce::String ((i / 100) % 20).paddedLeft ('0', 2));
+            dir.createDirectory();
+            auto dst = dir.getChildFile (src.getFileNameWithoutExtension() + " " + juce::String (i).paddedLeft ('0', 5) + ".wav");
+            if (::link (src.getFullPathName().toRawUTF8(), dst.getFullPathName().toRawUTF8()) != 0) src.copyFileTo (dst);
+        }
+    }
+    line ("\n# Indexer stress test\n\nFolder: " + juce::String (target) + " WAVs in 500 folders (hard links to " + juce::String ((int) sources.size())
+          + " real one-shots from Sam's kits + Splice).");
+    {
+        df::DrumLibrary lib;
+        lib.waitUntilIdle (10000);
+        // cancel part-way, then carry on
+        lib.addFolder (big);
+        juce::Thread::sleep (2500);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        lib.cancelScan();
+        lib.waitUntilIdle (20000);
+        const double stopMs = juce::Time::getMillisecondCounterHiRes() - t0;
+        const int partial = lib.snapshot()->entries.size() > 0 ? (int) lib.snapshot()->entries.size() : 0;
+        check (stopMs < 1000.0, "cancel stops the scan in " + juce::String (stopMs, 0) + " ms (kept " + juce::String (partial) + " sounds)");
+
+        lib.rescan();
+        lib.waitUntilIdle (600000);
+        const auto st = lib.status();
+        line ("- First full index (cold, every file decoded except the " + juce::String (partial) + " done before the cancel): "
+              + juce::String (st.lastScanSeconds, 1) + " s for " + juce::String (st.toAnalyse) + " files, "
+              + juce::String (st.toAnalyse / juce::jmax (0.01, st.lastScanSeconds), 0) + " files / s");
+        check (st.sounds == target, "all " + juce::String (target) + " files indexed (" + juce::String (st.sounds) + ")");
+        check (st.toAnalyse <= target - partial + 50, "  the files done before the cancel were not decoded again (" + juce::String (st.toAnalyse) + " decoded)");
+    }
+    {
+        df::DrumLibrary lib;   // a new session: everything from the cache
+        lib.waitUntilIdle (120000);
+        const auto st = lib.status();
+        line ("- Re-open with nothing changed: " + juce::String (st.lastScanSeconds, 2) + " s (walk + cache, " + juce::String (st.toAnalyse) + " decoded)");
+        check (st.toAnalyse == 0 && st.sounds == target, "warm rescan decodes nothing");
+        check (st.lastScanSeconds < 15.0, "  warm rescan of 50k files under 15 s");
+        // incremental: 100 new files
+        auto extra = big.getChildFile ("New Pack");
+        extra.createDirectory();
+        for (int i = 0; i < 100; ++i) sources[(size_t) i].copyFileTo (extra.getChildFile ("new " + juce::String (i) + ".wav"));
+        lib.rescan();
+        lib.waitUntilIdle (120000);
+        const auto s2 = lib.status();
+        line ("- 100 files added: " + juce::String (s2.lastScanSeconds, 2) + " s, " + juce::String (s2.toAnalyse) + " decoded");
+        check (s2.toAnalyse == 100 && s2.sounds == target + 100, "incremental: only the 100 new files decoded");
+        extra.deleteRecursively();
+        lib.rescan();
+        lib.waitUntilIdle (120000);
+        check (lib.status().sounds == target, "deleted files drop out of the library");
+        // queries stay fast on a big library
+        auto s = lib.snapshot();
+        const auto q0 = juce::Time::getMillisecondCounterHiRes();
+        auto rows = lib.list (*s, df::kick, true, "", df::DrumLibrary::all);
+        const auto q1 = juce::Time::getMillisecondCounterHiRes();
+        auto sim = lib.similar (*s, rows.empty() ? 0 : rows[0], 20, true);
+        const auto q2 = juce::Time::getMillisecondCounterHiRes();
+        line ("- Kick list " + juce::String ((int) rows.size()) + " rows in " + juce::String (q1 - q0, 1) + " ms; SIMILAR over 50k in " + juce::String (q2 - q1, 1) + " ms");
+        check (q2 - q1 < 200.0, "SIMILAR over 50k sounds under 200 ms");
+        const auto cacheFile = data.getChildFile ("index.bin");
+        line ("- Cache file: " + juce::String (cacheFile.getSize() / (1024.0 * 1024.0), 1) + " MB");
+    }
+    // the real Splice folder
+    if (auto sp = df::DrumLibrary::spliceFolder(); sp.isDirectory())
+    {
+        data.deleteRecursively();
+        df::DrumLibrary lib;
+        lib.waitUntilIdle (10000);
+        lib.addFolder (sp);
+        lib.waitUntilIdle (600000);
+        auto s = lib.snapshot();
+        juce::String counts;
+        for (int c = 0; c < df::numCats; ++c) counts << df::catLabel (c) << " " << (int) s->byCat[(size_t) c].size() << (c + 1 < df::numCats ? ", " : "");
+        line ("- Sam's real Splice folder (" + sp.getFullPathName() + "): " + juce::String ((int) s->entries.size()) + " sounds in "
+              + juce::String (lib.status().lastScanSeconds, 1) + " s cold. " + counts);
+    }
+    unsetenv ("AUTODRUMS_DATA_DIR");
+}
+
+// ── Engine / processor ───────────────────────────────────────────────────────
+struct FakeHead : juce::AudioPlayHead
+{
+    double bpm = 124.0, ppq = 0.0; bool playing = true;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo p; p.setBpm (bpm); p.setPpqPosition (ppq); p.setIsPlaying (playing);
+        p.setTimeSignature (TimeSignature { 4, 4 });
+        return p;
+    }
+};
+
+static juce::AudioBuffer<float> render (AutoDrumsAudioProcessor& p, FakeHead& head, double seconds, double sr = 44100.0, int block = 512)
+{
+    const int n = (int) (seconds * sr);
+    juce::AudioBuffer<float> out (2, n), buf (2, block);
+    juce::MidiBuffer midi;
+    for (int pos = 0; pos < n; pos += block)
+    {
+        const int len = juce::jmin (block, n - pos);
+        buf.setSize (2, len, false, false, true);
+        p.processBlock (buf, midi);
+        for (int c = 0; c < 2; ++c) out.copyFrom (c, pos, buf, c, 0, len);
+        if (head.playing) head.ppq += len / sr * head.bpm / 60.0;
+    }
+    return out;
+}
+static float peakOf (const juce::AudioBuffer<float>& b) { return b.getMagnitude (0, b.getNumSamples()); }
+static bool finite (const juce::AudioBuffer<float>& b)
+{
+    for (int c = 0; c < b.getNumChannels(); ++c) for (int i = 0; i < b.getNumSamples(); ++i) if (! std::isfinite (b.getSample (c, i))) return false;
+    return true;
+}
+static void setUnlocked (AutoDrumsAudioProcessor& p, bool u)
+{
+    hz::LicenceInfo li;
+    li.kind = u ? hz::LicenceInfo::pro : hz::LicenceInfo::none;
+    li.email = u ? "you@example.com" : "";
+    li.product = "autodrums";
+    p.setLicenceInfo (li);
+}
+
+static void engineTests()
+{
+    std::printf ("\n== engine ==\n");
+    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrumsTest-engine");
+    tmp.deleteRecursively();
+    setenv ("AUTODRUMS_DATA_DIR", tmp.getFullPathName().toRawUTF8(), 1);
+    FakeHead head;
+    AutoDrumsAudioProcessor p;
+    p.setPlayHead (&head);
+    p.prepareToPlay (44100.0, 512);
+    setUnlocked (p, false);
+    auto out = render (p, head, 4.0);
+    check (finite (out) && peakOf (out) > 0.05f && peakOf (out) < 4.0f, "2 bars render, finite, audible (peak " + juce::String (peakOf (out), 2) + ")");
+
+    // free: RIM / SHAKER / TOM silent; upgrade: they play
+    for (auto l : { DrumLane::rim, DrumLane::shaker, DrumLane::tom })
+    {
+        p.toggleSoloLane ((int) l);
+        p.setStep (l, 8, true);
+        head.ppq = 0.0; setUnlocked (p, false);
+        const float lockedPeak = peakOf (render (p, head, 4.0));
+        head.ppq = 0.0; setUnlocked (p, true);
+        const float openPeak = peakOf (render (p, head, 4.0));
+        p.toggleSoloLane ((int) l);
+        check (lockedPeak == 0.0f && openPeak > 0.01f, AutoDrumsAudioProcessor::laneName (l) + ": silent in the free version, plays with the upgrade ("
+               + juce::String (openPeak, 3) + ")");
+    }
+    setUnlocked (p, false);
+    check (! ad::gate::newLanes (false) && ad::gate::newLanes (true), "gate: new lanes need the upgrade");
+    check (! ad::gate::drumFinder (false) && ad::gate::drumFinder (true) && ad::gate::folderLimit (false) == 0 && ad::gate::folderLimit (true) > 1000, "gate: DRUM FINDER is upgrade-only (0 folders free, unlimited with the upgrade)");
+    check (! ad::gate::similar (false) && ! ad::gate::shuffleKit (false) && ! ad::gate::diskScan (false) && ! ad::gate::kitDrag (false), "gate: SIMILAR, SHUFFLE KIT, disk scan, KIT drag need the upgrade");
+    check (ad::gate::loopDrag (false), "gate: 1.0's MIDI / AUDIO / STEMS drag-out stays free");
+    check (p.shuffleKit (*new juce::Random (1)) == 0, "free: SHUFFLE KIT does nothing");
+    check (p.exportKit (tmp.getChildFile ("kit-free")).isEmpty(), "free: KIT export does nothing");
+
+    // live swap from another thread while the audio thread renders
+    {
+        auto kicks = products.getChildFile ("House Drums Volume 1/One Shots/Kick").findChildFiles (juce::File::findFiles, false, "*.wav");
+        std::atomic<bool> run { true };
+        std::thread audio ([&]
+        {
+            juce::AudioBuffer<float> b (2, 256); juce::MidiBuffer m;
+            while (run) { p.processBlock (b, m); head.ppq += 256 / 44100.0 * head.bpm / 60.0; }
+        });
+        int ok = 0;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < 300; ++i) ok += p.loadSample (DrumLane::kick, kicks[i % kicks.size()]) ? 1 : 0;
+        const double ms = (juce::Time::getMillisecondCounterHiRes() - t0) / 300.0;
+        run = false; audio.join();
+        check (ok == 300, "300 live kick swaps while the audio thread plays (" + juce::String (ms, 2) + " ms each, decode outside the lock)");
+        head.ppq = 0.0;
+        check (finite (render (p, head, 2.0)), "  still finite afterwards");
+    }
+
+    // audition while stopped
+    {
+        head.playing = false;
+        render (p, head, 0.2);
+        p.previewFile (products.getChildFile ("House Drums Volume 1/One Shots/Snare/Snare 1.wav"));
+        const float pk = peakOf (render (p, head, 0.5));
+        check (pk > 0.05f, "audition plays with the transport stopped (peak " + juce::String (pk, 2) + ")");
+        check (peakOf (render (p, head, 1.0)) == 0.0f, "  and then stops");
+        head.playing = true;
+    }
+
+    // state: save -> load, plus a 1.0.2 session
+    {
+        p.loadSample (DrumLane::clap, products.getChildFile ("House Drums Volume 1/One Shots/Clap/Clap 3.wav"));
+        p.toggleKeepLane ((int) DrumLane::snare);
+        juce::MemoryBlock mb; p.getStateInformation (mb);
+        AutoDrumsAudioProcessor q; q.setStateInformation (mb.getData(), (int) mb.getSize());
+        bool same = true;
+        for (auto l : AutoDrumsAudioProcessor::displayLanes())
+            for (int s = 0; s < DrumEngine::maxSteps; ++s)
+                if (q.getStep (l, s).active != p.getStep (l, s).active) same = false;
+        check (same && q.getLoadedSampleName (DrumLane::clap) == "Clap 3" && q.isLaneKept ((int) DrumLane::snare), "save -> load: steps, samples, SHUFFLE KIT locks");
+
+        auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        xml->setAttribute ("autoDrumsStateVersion", 6);
+        if (auto* pat = xml->getChildByName ("pattern"))
+        {
+            juce::Array<juce::XmlElement*> gone;
+            for (auto* l : pat->getChildIterator())
+                if (l->getStringAttribute ("id") == "rim" || l->getStringAttribute ("id") == "shaker" || l->getStringAttribute ("id") == "tom") gone.add (l);
+            for (auto* l : gone) pat->removeChildElement (l, true);
+        }
+        xml->removeAttribute ("keepMask");
+        juce::MemoryBlock old; juce::AudioProcessor::copyXmlToBinary (*xml, old);
+        AutoDrumsAudioProcessor r; r.setStateInformation (old.getData(), (int) old.getSize());
+        check (! r.getEngine().laneHasActiveSteps (DrumLane::rim) && ! r.getEngine().laneHasActiveSteps (DrumLane::shaker) && ! r.getEngine().laneHasActiveSteps (DrumLane::tom),
+               "a 1.0 session opens with RIM / SHAKER / TOM empty (sounds as saved)");
+        check (r.getLoadedSampleName (DrumLane::clap) == "Clap 3", "  and its samples");
+    }
+
+    // speed garage style differs from house
+    {
+        if (p.isLaneKept ((int) DrumLane::snare)) p.toggleKeepLane ((int) DrumLane::snare);
+        p.applyCurrentStylePattern();
+        int houseSn = 0; for (int s = 0; s < 16; ++s) houseSn += p.getStep (DrumLane::snare, s).active ? 1 : 0;
+        setUnlocked (p, true);
+        p.setStyleIndex (1);
+        int gSn = 0; for (int s = 0; s < 16; ++s) gSn += p.getStep (DrumLane::snare, s).active ? 1 : 0;
+        check (p.getStep (DrumLane::snare, 4).active && p.getStep (DrumLane::snare, 12).active && gSn != houseSn, "speed garage: snare on 2 + 4 with ghosts (" + juce::String (houseSn) + " vs " + juce::String (gSn) + " hits, style " + juce::String (p.currentStyleIndex()) + ", density " + juce::String (p.getApvts().getRawParameterValue ("density")->load()) + ")");
+        p.randomizeMovementPattern();
+        check (p.getEngine().laneHasActiveSteps (DrumLane::rim) && p.getEngine().laneHasActiveSteps (DrumLane::shaker), "RANDOM writes rim + shaker patterns too");
+        p.setStyleIndex (0);
+        setUnlocked (p, false);
+    }
+
+    // styles, fills, RANDOM, locks, history, presets
+    {
+        auto barHits = [&] (DrumLane l, int bar) { int n = 0; for (int s2 = 0; s2 < 16; ++s2) n += p.getStep (l, bar * 16 + s2).active ? 1 : 0; return n; };
+        auto laneBits = [&] (DrumLane l) { juce::String b; for (int s2 = 0; s2 < DrumEngine::maxSteps; ++s2) b << (p.getStep (l, s2).active ? "1" : "0"); return b; };
+        setUnlocked (p, true);
+        p.getApvts().getParameter ("bars")->setValueNotifyingHost (1.0f);   // 8 bars
+        int stylesOk = 0;
+        for (int st = 0; st < styles::numStyles(); ++st)
+        {
+            p.setStyleIndex (st);
+            bool ok = p.getStep (DrumLane::kick, 0).active;   // every style starts on the 1
+            int fillDiff = 0;
+            for (auto l : { DrumLane::snare, DrumLane::clap, DrumLane::percussion, DrumLane::tom, DrumLane::kick, DrumLane::openHat })
+                for (int s2 = 0; s2 < 16; ++s2) fillDiff += p.getStep (l, 7 * 16 + s2).active != p.getStep (l, 1 * 16 + s2).active ? 1 : 0;
+            ok = ok && fillDiff > 0;
+            stylesOk += ok ? 1 : 0;
+            if (! ok) std::printf ("    style %s: kick on 1 %d, bar 8 differs from bar 2 by %d steps\n", styles::get (st).name.toRawUTF8(), (int) p.getStep (DrumLane::kick, 0).active, fillDiff);
+        }
+        check (stylesOk == styles::numStyles(), juce::String (stylesOk) + " / " + juce::String (styles::numStyles()) + " styles: kick on the 1, and bar 8 has a fill (differs from bar 2)");
+        p.setStyleIndex (0);
+        int anchors = 0;
+        for (int bar = 0; bar < 8; ++bar) for (int b2 : { 0, 4, 8 }) anchors += p.getStep (DrumLane::kick, bar * 16 + b2).active ? 1 : 0;
+        check (anchors == 24, "House: the 4x4 kick anchors are there in all 8 bars (bar 8 may drop the last one)");
+        check (p.getEngine().getStep (DrumLane::crash, 0).active, "House: crash on bar 1 after the bar-8 fill");
+
+        // RANDOM keeps locked lanes and the kit
+        const auto keepBits = laneBits (DrumLane::clap);
+        const auto kitBefore = p.getLoadedSampleName (DrumLane::kick);
+        if (! p.isLaneKept ((int) DrumLane::clap)) p.toggleKeepLane ((int) DrumLane::clap);
+        const auto hatBefore = laneBits (DrumLane::closedHat) + laneBits (DrumLane::shaker) + laneBits (DrumLane::rim);
+        p.randomizeMovementPattern();
+        check (laneBits (DrumLane::clap) == keepBits && p.getLoadedSampleName (DrumLane::kick) == kitBefore, "RANDOM: the locked clap lane and the sounds stay");
+        check (laneBits (DrumLane::closedHat) + laneBits (DrumLane::shaker) + laneBits (DrumLane::rim) != hatBefore, "RANDOM: the unlocked lanes change");
+        p.toggleKeepLane ((int) DrumLane::clap);
+
+        // AMOUNT: subtle vs wild
+        auto spread = [&] (float amount)
+        {
+            p.getApvts().getParameter ("amount")->setValueNotifyingHost (amount);
+            int diffs = 0;
+            for (int k = 0; k < 10; ++k)
+            {
+                p.randomizeMovementPattern();
+                const auto a2 = laneBits (DrumLane::closedHat) + laneBits (DrumLane::snare) + laneBits (DrumLane::percussion);
+                p.randomizeMovementPattern();
+                const auto b3 = laneBits (DrumLane::closedHat) + laneBits (DrumLane::snare) + laneBits (DrumLane::percussion);
+                for (int i = 0; i < a2.length(); ++i) diffs += a2[i] != b3[i] ? 1 : 0;
+            }
+            return diffs;
+        };
+        const int subtle = spread (0.1f), wild = spread (0.9f);
+        check (wild > subtle * 2, "AMOUNT: wild rolls differ much more than subtle ones (" + juce::String (subtle) + " vs " + juce::String (wild) + " changed steps)");
+        p.getApvts().getParameter ("amount")->setValueNotifyingHost (0.35f);
+
+        // per-lane dice
+        const auto otherBits = laneBits (DrumLane::kick) + laneBits (DrumLane::clap);
+        const auto hb = laneBits (DrumLane::closedHat);
+        for (int k = 0; k < 5 && laneBits (DrumLane::closedHat) == hb; ++k) p.rollLane (DrumLane::closedHat);
+        check (laneBits (DrumLane::kick) + laneBits (DrumLane::clap) == otherBits && laneBits (DrumLane::closedHat) != hb, "lane dice: only that lane changes");
+
+        // MUTATE: small, never the anchors
+        const auto before = laneBits (DrumLane::kick) + laneBits (DrumLane::closedHat) + laneBits (DrumLane::snare) + laneBits (DrumLane::percussion) + laneBits (DrumLane::rim) + laneBits (DrumLane::shaker) + laneBits (DrumLane::openHat);
+        p.mutatePattern();
+        const auto after = laneBits (DrumLane::kick) + laneBits (DrumLane::closedHat) + laneBits (DrumLane::snare) + laneBits (DrumLane::percussion) + laneBits (DrumLane::rim) + laneBits (DrumLane::shaker) + laneBits (DrumLane::openHat);
+        int d = 0; for (int i = 0; i < before.length(); ++i) d += before[i] != after[i] ? 1 : 0;
+        bool anch = true; for (int bar = 0; bar < 8; ++bar) for (int b2 : { 0, 4, 8 }) anch = anch && p.getStep (DrumLane::kick, bar * 16 + b2).active;
+        check (d >= 1 && d <= 10 && anch, "MUTATE: " + juce::String (d) + " small changes, kick anchors untouched");
+
+        // UNDO / REDO / HISTORY
+        const auto now = laneBits (DrumLane::closedHat);
+        p.randomizeMovementPattern();
+        const auto rolled = laneBits (DrumLane::closedHat);
+        p.undo();
+        const bool back = laneBits (DrumLane::closedHat) == now;
+        p.redo();
+        check (back && laneBits (DrumLane::closedHat) == rolled, "UNDO brings the last pattern back, REDO the roll");
+        for (int k = 0; k < 30; ++k) p.randomizeMovementPattern();
+        check ((int) p.getHistory().size() == AutoDrumsAudioProcessor::historyMax, "HISTORY keeps the last " + juce::String (AutoDrumsAudioProcessor::historyMax) + " patterns");
+        p.restoreHistory (3);
+        check (laneBits (DrumLane::closedHat) == [&] { juce::String b; for (auto& x : std::vector<SequencerStep> (p.getHistory()[3].steps.begin() + (int) DrumLane::closedHat * DrumEngine::maxSteps, p.getHistory()[3].steps.begin() + ((int) DrumLane::closedHat + 1) * DrumEngine::maxSteps)) b << (x.active ? "1" : "0"); return b; }(),
+               "  stepping back to an older roll restores it exactly");
+        const auto favCount = p.loadFavourites().size();
+        p.saveFavourite();
+        check (p.loadFavourites().size() == favCount + 1, "KEEP saves the pattern for later sessions");
+
+        // presets
+        int freeOk = 0, total = styles::numPresets();
+        for (int i = 0; i < total; ++i) { setUnlocked (p, false); freeOk += p.presetAllowed (i) ? 1 : 0; }
+        check (freeOk == 10, "free: " + juce::String (freeOk) + " of " + juce::String (total) + " factory presets (first 2 of the 5 free styles)");
+        setUnlocked (p, false);
+        check (! p.setStyleIndex (5) && p.setStyleIndex (3) && p.setStyleIndex (6), "free: upgrade styles refused, free styles (incl. Jungle Rollers) fine");
+        check (! p.saveUserPreset ("x"), "free: saving your own preset needs the upgrade");
+        setUnlocked (p, true);
+        check (p.applyPreset (13) && p.currentStyleIndex() == styles::preset (13).style, juce::String ("preset ") + styles::preset (13).name + " applies its style");
+        check (p.saveUserPreset ("AutoDrums Test Preset") && p.loadUserPreset (AutoDrumsAudioProcessor::userPresetDir().getChildFile ("AutoDrums Test Preset.autodrums")), "save + load your own preset");
+        AutoDrumsAudioProcessor::userPresetDir().getChildFile ("AutoDrums Test Preset.autodrums").deleteFile();
+
+        // MIDI drag-out is tidy
+        auto mid = tmp.getChildFile ("pattern.mid");
+        p.exportMidiPattern (mid);
+        juce::MidiFile mf; juce::FileInputStream in (mid); mf.readFrom (in);
+        std::map<int, int> notes; juce::String tname;
+        for (int t = 0; t < mf.getNumTracks(); ++t)
+            for (auto* ev : *mf.getTrack (t))
+            {
+                if (ev->message.isNoteOn()) ++notes[ev->message.getNoteNumber()];
+                if (ev->message.isTextMetaEvent() && ev->message.getMetaEventType() == 3) tname = ev->message.getTextFromTextMetaEvent();
+            }
+        int expected = 0;
+        for (auto l : AutoDrumsAudioProcessor::displayLanes()) if (p.getEngine().laneHasActiveSteps (l)) ++expected;
+        check (tname.startsWith ("AutoDrums - ") && (int) notes.size() == expected && mf.getNumTracks() == 1,
+               "MIDI: one named track (" + tname + "), one note per lane (" + juce::String ((int) notes.size()) + " notes for " + juce::String (expected) + " lanes)");
+
+        // jungle family
+        {
+            setUnlocked (p, true);
+            p.setStyleIndex (6);
+            const bool rollers = p.getStep (DrumLane::snare, 4).active && p.getStep (DrumLane::snare, 12).active && p.getStep (DrumLane::kick, 0).active;
+            int ghosts = 0; float ghostVel = 0;
+            for (int s2 = 0; s2 < 16 * 3; ++s2) if (s2 % 16 != 4 && s2 % 16 != 12 && p.getStep (DrumLane::snare, s2).active) { ++ghosts; ghostVel += p.getStep (DrumLane::snare, s2).velocity; }
+            check (rollers && ghosts >= 4 && ghostVel / juce::jmax (1, ghosts) < 0.6f, "Jungle Rollers: kick on 1, snare on 2 + 4, " + juce::String (ghosts) + " quiet ghost snares in bars 1-3 (avg velocity " + juce::String (ghostVel / juce::jmax (1, ghosts), 2) + ")");
+            p.setStyleIndex (7);
+            int rush = 0; for (int s2 = 7 * 16 + 8; s2 < 8 * 16; ++s2) rush += p.getStep (DrumLane::snare, s2).active ? 1 : 0;
+            check (rush >= 5, "Jungle Choppy Break: a snare rush in bar 8 (" + juce::String (rush) + " hits in the last half bar)");
+            p.setStyleIndex (8);
+            check (p.getStep (DrumLane::snare, 8).active && ! p.getStep (DrumLane::snare, 4).active && ! p.getStep (DrumLane::snare, 12).active, "Jungle Steppers: half-time, the snare on 3");
+            int jp = -1; for (int i = 0; i < styles::numPresets(); ++i) if (styles::preset (i).kit == 2) { jp = i; break; }
+            check (jp >= 0 && p.applyPreset (jp) && p.getLoadedSampleName (DrumLane::snare).startsWith ("Classic Snare"), juce::String ("jungle preset loads Sam's Video Game Jungle kit (") + p.getLoadedSampleName (DrumLane::snare) + ")");
+        }
+
+        // AUDIO drag-out: exact length, seamless, at odd tempos
+        for (double bpm : { 170.0, 124.0, 97.3 })
+        {
+            head.bpm = bpm; head.ppq = 0.0; head.playing = true;
+            render (p, head, 0.2);
+            auto f = tmp.getChildFile ("loop " + juce::String (bpm) + ".wav");
+            p.exportAudioLoop (f);
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f));
+            const auto want = (juce::int64) std::llround (60.0 / bpm * 4.0 * 44100.0 * p.currentBars());
+            juce::AudioBuffer<float> b (2, r != nullptr ? (int) r->lengthInSamples : 0);
+            if (r != nullptr) r->read (&b, 0, b.getNumSamples(), 0, true, true);
+            const float jump = b.getNumSamples() > 2 ? std::abs (b.getSample (0, 0) - b.getSample (0, b.getNumSamples() - 1)) : 1.0f;
+            check (r != nullptr && r->lengthInSamples == want && finite (b) && peakOf (b) < 1.0f && jump < 0.2f,
+                   "AUDIO loop at " + juce::String (bpm, 1) + " BPM: exactly " + juce::String (want) + " samples (" + juce::String (r != nullptr ? r->lengthInSamples : 0) + "), peak " + juce::String (peakOf (b), 2) + ", seam jump " + juce::String (jump, 3));
+        }
+        head.bpm = 124.0;
+
+        // learned rules file
+        auto rules = tmp.getChildFile ("style_rules.json");
+        rules.replaceWithText (R"({"styles": {"Deep / Minimal": {"swing_pct": 57, "lanes": {"rim": {"body": [0,0,0,1,0,0,0,0,0,0,0,1,0,0,0,0]}}}}})");
+        check (styles::loadRules (rules) && std::abs (styles::get (4).swingPct - 57.0f) < 0.01f, "style_rules.json loads (swing + weights)");
+        auto rules2 = tmp.getChildFile ("style_rules_analysis.json");
+        rules2.replaceWithText (R"({"grid": {"steps": 16}, "lane_map": {"kick": "kick", "snare_clap": "snare"},
+            "styles": {"breaks_jungle": {"swing": {"mpc_percent": [52, 55, 58]},
+              "body": {"kick": {"prob": [0.95,0,0,0,0,0,0,0,0,0,0.6,0,0,0,0,0]}, "snare_clap": {"prob": [0,0,0,0,0.9,0,0,0.2,0,0,0,0,0.9,0,0,0.3]}},
+              "fills": {"templates": [{"applies_at": "bar8_of_8", "lane": "snare_clap", "action": "add", "steps": [13,14,15], "prob": 0.4},
+                                      {"applies_at": "bar8_of_8", "lane": "kick", "action": "remove", "steps": [10], "prob": 0.3}]}}}})");
+        const bool ok2 = styles::loadRules (rules2);
+        const auto& jr = styles::get (6);
+        int kw = -1, sw10 = 0;
+        for (auto& m : jr.lanes) { if (m.lane == DrumLane::kick) { kw = m.body[10]; sw10 = m.fill[10]; } }
+        check (ok2 && std::abs (jr.swingPct - 55.0f) < 0.01f && kw == 138 && sw10 == -1 && styles::learnedFrom() == rules2.getFullPathName(),
+               "loop-analysis format (README_style_rules.md) loads: swing 55 %, kick weights from prob, fill templates");
+        setUnlocked (p, false);
+        p.getApvts().getParameter ("bars")->setValueNotifyingHost (0.0f);
+    }
+
+    // library gate: free sees the first folder only; SHUFFLE KIT with the upgrade
+    {
+        auto& lib = *p.library;
+        lib.addFolder (products.getChildFile ("House Drums Volume 1"));
+        lib.addFolder (products.getChildFile ("Tech House Pack"));
+        lib.waitUntilIdle (60000);
+        auto s = lib.snapshot();
+        const auto freeKicks = lib.list (*s, df::kick, false, "", df::DrumLibrary::all).size();
+        const auto allKicks = lib.list (*s, df::kick, true, "", df::DrumLibrary::all).size();
+        check (freeKicks == 0 && allKicks == 15, "free: DRUM FINDER lists nothing (upgrade: " + juce::String ((int) allKicks) + " kicks from 2 folders)");
+        check (lib.similar (*s, s->byCat[df::kick].empty() ? -1 : s->byCat[df::kick][0], 20, false).empty(), "free: SIMILAR returns nothing");
+        setUnlocked (p, true);
+        juce::Random rng (3);
+        if (! p.isLaneKept ((int) DrumLane::snare)) p.toggleKeepLane ((int) DrumLane::snare);
+        const auto before = p.getLoadedSampleName (DrumLane::snare);
+        const int changed = p.shuffleKit (rng);
+        check (changed >= 3 && p.getLoadedSampleName (DrumLane::snare) == before, "SHUFFLE KIT changes the kit (" + juce::String (changed) + " lanes) and keeps the locked snare");
+        auto kit = p.exportKit (tmp.getChildFile ("kit"));
+        check (kit.size() >= 5, "KIT export writes the one-shots + loop (" + juce::String (kit.size()) + " files)");
+        setUnlocked (p, false);
+        lib.removeFolder (products.getChildFile ("House Drums Volume 1").getFullPathName());
+        lib.removeFolder (products.getChildFile ("Tech House Pack").getFullPathName());
+        lib.waitUntilIdle (60000);
+    }
+
+    // CPU
+    {
+        head.ppq = 0.0;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        render (p, head, 30.0);
+        const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        check (ms / 30000.0 * 100.0 < 5.0, "30 s rendered at " + juce::String (ms / 300.0, 2) + " % of one core");
+    }
+    p.setPlayHead (nullptr);
+    unsetenv ("AUTODRUMS_DATA_DIR");
+}
+
+static void licenceTests()
+{
+    std::printf ("\n== licence ==\n");
+    check (juce::String (ad::licenceId) == "autodrums", "licence id = autodrums");
+    {
+        const auto mine = hz::Licence (ad::licenceId).check();
+        static const char* kinds[] { "none", "trial", "pro", "trialExpired", "invalid", "saveFailed", "needsActivation" };
+        std::printf ("  (this Mac's saved autodrums licence: %s, unlocked %d, product %s)\n", kinds[(int) mine.kind], (int) mine.unlocked(), mine.product.toRawUTF8());
+    }
+    auto env = [] (const char* n) { auto* v = std::getenv (n); return juce::String (v != nullptr ? v : ""); };
+    if (env ("AUTODRUMS_KEY_TRIAL").isEmpty()) { std::printf ("  (no test keys in the env: skipped)\n"); return; }
+    check (hz::Licence::verify (env ("AUTODRUMS_KEY_TRIAL"), "autodrums").kind == hz::LicenceInfo::trial, "a 7-day autodrums trial key unlocks");
+    check (! hz::Licence::verify (env ("AUTODRUMS_KEY_OTHER"), "autodrums").unlocked(), "a key for another plugin does not");
+    check (hz::Licence::verify (env ("AUTODRUMS_KEY_ALL"), "autodrums").kind == hz::LicenceInfo::pro, "an \"all\" (bundle) key is a pro key for autodrums");
+    check (! hz::Licence::verify (env ("AUTODRUMS_KEY_TRIAL").dropLastCharacters (3) + "AAA", "autodrums").unlocked(), "a tampered key does not");
+}
+
+// ── UI snapshots + demo ──────────────────────────────────────────────────────
+static juce::Array<juce::File> ownKits()
+{
+    return { products.getChildFile ("House Drums Volume 1"), products.getChildFile ("Video Game Jungle Drum Kit"),
+             products.getChildFile ("Tech House Pack"), products.getChildFile ("Products/Sample Packs/UK Deep Minimal Tech House Sample Pack") };
+}
+
+static void save (juce::Component& c, const juce::File& f, juce::Rectangle<int> area = {})
+{
+    if (area.isEmpty()) area = c.getLocalBounds();
+    auto img = c.createComponentSnapshot (area, true, 2.0f);
+    f.deleteFile();
+    juce::FileOutputStream fo (f);
+    juce::PNGImageFormat().writeImageToStream (img, fo);
+}
+static void pump (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
+
+static void snapshots (const juce::File& outDir)
+{
+    std::printf ("\n== UI snapshots ==\n");
+    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrumsTest-ui");
+    tmp.deleteRecursively();
+    setenv ("AUTODRUMS_DATA_DIR", tmp.getFullPathName().toRawUTF8(), 1);
+    FakeHead head;
+    AutoDrumsAudioProcessor p;
+    p.setPlayHead (&head);
+    p.prepareToPlay (44100.0, 512);
+    setUnlocked (p, false);
+    for (auto d : ownKits()) p.library->addFolder (d);   // Sam's own packs only (never Splice or third-party names in pictures)
+    p.library->waitUntilIdle (300000);
+    {
+        std::unique_ptr<AutoDrumsAudioProcessorEditor> ed (dynamic_cast<AutoDrumsAudioProcessorEditor*> (p.createEditor()));
+        pump (300);
+        ed->selectLane (DrumLane::kick);
+        ed->finder.refresh();
+        ed->finder.selectRow (2);
+        render (p, head, 1.3);
+        pump (200);
+        save (*ed, outDir.getChildFile ("1 main view (free).png"));
+        save (*ed, outDir.getChildFile ("2 DRUM FINDER (free).png"), ed->finder.getBounds().expanded (8));
+        ed->openPro ("SIMILAR IS AN UPGRADE FEATURE");
+        pump (100);
+        save (*ed, outDir.getChildFile ("5 upgrade panel.png"));
+    }
+    setUnlocked (p, true);
+    {
+        std::unique_ptr<AutoDrumsAudioProcessorEditor> ed (dynamic_cast<AutoDrumsAudioProcessorEditor*> (p.createEditor()));
+        pump (300);
+        p.toggleKeepLane ((int) DrumLane::kick);
+        juce::Random rng (11);
+        p.shuffleKit (rng);
+        ed->laneChanged();
+        ed->selectLane (DrumLane::rim);
+        ed->finder.refresh();
+        ed->finder.selectRow (1);
+        render (p, head, 0.7);
+        pump (200);
+        save (*ed, outDir.getChildFile ("3 main view (licensed).png"));
+        ed->selectLane (DrumLane::kick);
+        ed->finder.showSimilar (p.getSamplePath (DrumLane::kick));
+        pump (200);
+        save (*ed, outDir.getChildFile ("4 SIMILAR results.png"), ed->finder.getBounds().expanded (8));
+        save (*ed, outDir.getChildFile ("4b SIMILAR in the full view.png"));
+        int jp = -1; for (int i = 0; i < styles::numPresets(); ++i) if (styles::preset (i).kit == 2) { jp = i; break; }
+        p.applyPreset (jp);
+        ed->laneChanged();
+        ed->openPresets();
+        pump (100);
+        save (*ed, outDir.getChildFile ("6 presets.png"));
+        ed->setVisible (true);
+        for (auto* c : ed->getChildren()) if (dynamic_cast<PresetPanel*> (c) != nullptr) c->setVisible (false);
+        ed->setBigView (true);
+        head.bpm = 170.0; head.ppq = 0.0;
+        render (p, head, 1.05);
+        ed->repaint();
+        pump (200);
+        save (*ed, outDir.getChildFile ("7 FULL VIEW (jungle, for videos).png"));
+        ed->setBigView (false);
+        head.bpm = 124.0;
+    }
+    check (outDir.getChildFile ("1 main view (free).png").existsAsFile(), "snapshots written to " + outDir.getFullPathName());
+    p.setPlayHead (nullptr);
+    unsetenv ("AUTODRUMS_DATA_DIR");
+}
+
+// 60 s demo: the beat plays while DRUM FINDER swaps sounds in, one every 2 bars, like a screen capture.
+static void demo (const juce::File& outDir)
+{
+    std::printf ("\n== demo ==\n");
+    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrumsTest-demo");
+    tmp.deleteRecursively();
+    setenv ("AUTODRUMS_DATA_DIR", tmp.getFullPathName().toRawUTF8(), 1);
+    auto frames = outDir.getChildFile ("demo-frames");
+    frames.deleteRecursively(); frames.createDirectory();
+    FakeHead head; head.bpm = 126.0;
+    AutoDrumsAudioProcessor p;
+    p.setPlayHead (&head);
+    const double sr = 44100.0;
+    p.prepareToPlay (sr, 512);
+    setUnlocked (p, true);
+    p.getApvts().getParameter ("bars")->setValueNotifyingHost (p.getApvts().getParameter ("bars")->convertTo0to1 (1));
+    p.getApvts().getParameter ("output")->setValueNotifyingHost (p.getApvts().getParameter ("output")->convertTo0to1 (-8.0f));
+    p.applyCurrentStylePattern();
+    for (auto d : ownKits()) p.library->addFolder (d);
+    p.library->waitUntilIdle (300000);
+    std::unique_ptr<AutoDrumsAudioProcessorEditor> ed (dynamic_cast<AutoDrumsAudioProcessorEditor*> (p.createEditor()));
+    pump (300);
+
+    const double barSec = 4.0 * 60.0 / head.bpm;
+    const int totalBars = (int) std::ceil (60.0 / barSec);
+    juce::AudioBuffer<float> all (2, (int) (totalBars * barSec * sr));
+    all.clear();
+    juce::String concat, log;
+    int frameNo = 0, written = 0;
+    auto snap = p.library->snapshot();
+    auto pickList = [&] (DrumLane l) { return p.library->list (*snap, AutoDrumsAudioProcessor::laneCategory (l), true, "", df::DrumLibrary::all); };
+    struct Step { DrumLane lane; int pick; const char* what; };
+    // what happens at each 2-bar mark
+    std::vector<std::function<juce::String()>> actions;
+    auto swap = [&] (DrumLane l, int k) { return [&, l, k]
+    {
+        auto rows = pickList (l);
+        if (rows.empty()) return juce::String ("-");
+        ed->selectLane (l);
+        ed->finder.selectRow (k % (int) rows.size());   // LIVE: selecting = swapping in, in time
+        return AutoDrumsAudioProcessor::laneName (l) + " -> " + p.getLoadedSampleName (l);
+    }; };
+    actions.push_back ([&] { ed->selectLane (DrumLane::kick); return juce::String ("the beat"); });
+    for (int k : { 1, 4, 7 }) actions.push_back (swap (DrumLane::kick, k));
+    for (int k : { 2, 5 }) actions.push_back (swap (DrumLane::clap, k));
+    for (int k : { 3, 8 }) actions.push_back (swap (DrumLane::closedHat, k));
+    actions.push_back (swap (DrumLane::openHat, 4));
+    actions.push_back ([&] { ed->finder.showSimilar (p.getSamplePath (DrumLane::closedHat)); ed->finder.selectRow (2); return juce::String ("SIMILAR hat -> ") + p.getLoadedSampleName (DrumLane::closedHat); });
+    actions.push_back ([&] { juce::Random r (5); p.shuffleKit (r); ed->laneChanged(); return juce::String ("SHUFFLE KIT -> ") + p.getLoadedSampleName (DrumLane::kick) + " / " + p.getLoadedSampleName (DrumLane::clap); });
+    actions.push_back ([&] { juce::Random r (9); p.shuffleKit (r); ed->laneChanged(); return juce::String ("SHUFFLE KIT -> ") + p.getLoadedSampleName (DrumLane::kick) + " / " + p.getLoadedSampleName (DrumLane::clap); });
+    actions.push_back (swap (DrumLane::rim, 2));
+    actions.push_back (swap (DrumLane::shaker, 1));
+    actions.push_back ([&] { p.randomizeMovementPattern(); ed->laneChanged(); return juce::String ("RANDOM pattern"); });
+
+    for (int bar = 0; bar < totalBars; bar += 2)
+    {
+        const int a = bar / 2;
+        const auto what = a < (int) actions.size() ? actions[(size_t) a]() : juce::String ("(plays)");
+        log << juce::String (bar * barSec, 1) << " s  " << what << "\n";
+        pump (30);
+        // two frames per 2 bars: the action, then a moment later with the playhead moved on
+        for (int half = 0; half < 2; ++half)
+        {
+            auto seg = render (p, head, barSec);
+            for (int c = 0; c < 2; ++c) if (written + seg.getNumSamples() <= all.getNumSamples()) all.copyFrom (c, written, seg, c, 0, seg.getNumSamples());
+            written += seg.getNumSamples();
+            ed->finder.repaint();
+            pump (20);
+            // one frame per beat inside the bar for a moving playhead
+            const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+            auto f = frames.getChildFile ("f" + juce::String (frameNo++).paddedLeft ('0', 4) + ".png");
+            juce::FileOutputStream fo (f); juce::PNGImageFormat().writeImageToStream (img, fo); fo.flush();
+            concat << "file '" << f.getFullPathName() << "'\nduration " << juce::String (barSec, 4) << "\n";
+        }
+    }
+    all.setSize (2, written, true);
+    auto wav = outDir.getChildFile ("AutoDrums 2.0 demo audio.wav");
+    wav.deleteFile();
+    {
+        juce::WavAudioFormat fmt;
+        std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (new juce::FileOutputStream (wav), sr, 2, 24, {}, 0));
+        w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+    }
+    outDir.getChildFile ("demo-frames.txt").replaceWithText (concat);
+    outDir.getChildFile ("demo timeline.txt").replaceWithText (log);
+    check (wav.getSize() > 1000000, "demo audio written (" + juce::String (written / sr, 1) + " s)");
+    std::printf ("%s", log.toRawUTF8());
+    p.setPlayHead (nullptr);
+    unsetenv ("AUTODRUMS_DATA_DIR");
+}
+
+// ── Vertical video capture (for the drum videos) ─────────────────────────────
+// 1080x1920 @ 30 fps of the real UI in FULL VIEW playing a JUNGLE ROLLERS preset at 170 BPM on Sam's own
+// Video Game Jungle kit. raw/ gets: the silent MP4, the dry drum WAV, per-lane stems (take 1), and take 2 where
+// RANDOM is pressed just before bar 5 (~5.6 s) and the new pattern lands on the bar line.
+static void videoCapture (const juce::File& outDir, bool pressRandom, bool stems)
+{
+    const juce::String take = pressRandom ? "take 2 - RANDOM at 5.6s" : "take 1 - Jungle Rollers";
+    std::printf ("\n== video: %s ==\n", take.toRawUTF8());
+    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrumsTest-video");
+    tmp.deleteRecursively();
+    setenv ("AUTODRUMS_DATA_DIR", tmp.getFullPathName().toRawUTF8(), 1);
+    constexpr int VW = 1080, VH = 1920, fps = 30;
+    constexpr double sr = 48000.0, seconds = 12.0;
+    FakeHead head; head.bpm = 170.0;
+    AutoDrumsAudioProcessor p;
+    p.setPlayHead (&head);
+    p.prepareToPlay (sr, 1600);
+    hz::LicenceInfo li; li.kind = hz::LicenceInfo::pro; li.product = "autodrums"; p.setLicenceInfo (li);   // full version, no email on screen
+    int preset = -1;
+    for (int i = 0; i < styles::numPresets(); ++i) if (juce::String (styles::preset (i).name) == "Video Game Roller") preset = i;
+    p.applyPreset (preset);
+    std::unique_ptr<AutoDrumsAudioProcessorEditor> ed (dynamic_cast<AutoDrumsAudioProcessorEditor*> (p.createEditor()));
+    ed->setBigView (true);
+    ed->laneChanged();
+    pump (200);
+
+    auto mp4 = outDir.getChildFile ("AutoDrums 2 - " + take + " (1080x1920, silent).mp4");
+    mp4.deleteFile();
+    const juce::String cmd = "/opt/homebrew/bin/ffmpeg -loglevel error -y -f rawvideo -pix_fmt bgra -s 1080x1920 -r 30 -i - -c:v libx264 -crf 14 -preset slow -pix_fmt yuv420p \""
+                             + mp4.getFullPathName() + "\"";
+    FILE* pipe = popen (cmd.toRawUTF8(), "w");
+    const int spf = (int) (sr / fps);
+    const int frames = (int) (seconds * fps);
+    juce::AudioBuffer<float> all (2, frames * spf);
+    const double barSec = 4.0 * 60.0 / head.bpm;
+    const double pressAt = 4.0 * barSec;   // bar 5 starts here
+    bool pressed = false;
+    // the two crops of the 1240x800 UI: header + RANDOM strip, then the grid, both at 1080 wide
+    const juce::Rectangle<int> topArea (30, 22, 1180, 142), gridArea (30, 164, 1180, 572);
+    const float sc = (float) VW / 1180.0f;
+    juce::Image frame (juce::Image::ARGB, VW, VH, true);
+    for (int f = 0; f < frames; ++f)
+    {
+        const double t = (double) f / fps;
+        if (pressRandom)
+        {
+            ed->pressRandomKey (t > pressAt - 0.25 && t < pressAt + 0.15);
+            if (! pressed && t + 1.0 / fps > pressAt)
+            {
+                // render up to the bar line, then roll: the new pattern starts exactly on bar 5
+                const int pre = (int) std::llround ((pressAt - t) * sr);
+                juce::AudioBuffer<float> b1 (2, juce::jmax (1, pre));
+                if (pre > 0) { juce::MidiBuffer m; p.processBlock (b1, m); head.ppq += pre / sr * head.bpm / 60.0; for (int c = 0; c < 2; ++c) all.copyFrom (c, f * spf, b1, c, 0, pre); }
+                p.randomizeMovementPattern();
+                ed->laneChanged();
+                pressed = true;
+                juce::AudioBuffer<float> b2 (2, spf - pre);
+                juce::MidiBuffer m; p.processBlock (b2, m); head.ppq += (spf - pre) / sr * head.bpm / 60.0;
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, f * spf + pre, b2, c, 0, spf - pre);
+            }
+            else
+            {
+                juce::AudioBuffer<float> b (2, spf); juce::MidiBuffer m; p.processBlock (b, m); head.ppq += spf / sr * head.bpm / 60.0;
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, f * spf, b, c, 0, spf);
+            }
+        }
+        else
+        {
+            juce::AudioBuffer<float> b (2, spf); juce::MidiBuffer m; p.processBlock (b, m); head.ppq += spf / sr * head.bpm / 60.0;
+            for (int c = 0; c < 2; ++c) all.copyFrom (c, f * spf, b, c, 0, spf);
+        }
+        ed->tick();
+        {
+            juce::Graphics g (frame);
+            g.fillAll (juce::Colour (0xff141517));
+            auto top = ed->createComponentSnapshot (topArea, true, sc);
+            auto grid = ed->createComponentSnapshot (gridArea, true, sc);
+            const int y0 = (VH - top.getHeight() - grid.getHeight()) / 2;
+            g.drawImageAt (top, 0, y0);
+            g.drawImageAt (grid, 0, y0 + top.getHeight());
+        }
+        juce::Image::BitmapData bd (frame, juce::Image::BitmapData::readOnly);
+        for (int y = 0; y < VH; ++y) fwrite (bd.getLinePointer (y), 4, (size_t) VW, pipe);
+    }
+    pclose (pipe);
+    auto writeWav = [&] (const juce::AudioBuffer<float>& b, const juce::File& f)
+    {
+        f.deleteFile();
+        juce::WavAudioFormat fmt;
+        std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (new juce::FileOutputStream (f), sr, 2, 24, {}, 0));
+        w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+    };
+    writeWav (all, outDir.getChildFile ("AutoDrums 2 - " + take + " (dry drums, 48k).wav"));
+    check (mp4.getSize() > 100000 && peakOf (all) > 0.05f && peakOf (all) < 1.0f, take + ": video + audio written (peak " + juce::String (peakOf (all), 2) + ")");
+
+    if (stems)
+    {
+        auto dir = outDir.getChildFile ("stems - take 1");
+        dir.createDirectory();
+        for (auto lane : AutoDrumsAudioProcessor::displayLanes())
+        {
+            if (! p.getEngine().laneHasActiveSteps (lane)) continue;
+            p.toggleSoloLane ((int) lane);
+            head.ppq = 0.0;
+            p.releaseResources(); p.prepareToPlay (sr, 1600);
+            juce::AudioBuffer<float> st (2, frames * spf);
+            for (int f = 0; f < frames; ++f)
+            {
+                juce::AudioBuffer<float> b (2, spf); juce::MidiBuffer m; p.processBlock (b, m); head.ppq += spf / sr * head.bpm / 60.0;
+                for (int c = 0; c < 2; ++c) st.copyFrom (c, f * spf, b, c, 0, spf);
+            }
+            p.toggleSoloLane ((int) lane);
+            writeWav (st, dir.getChildFile (AutoDrumsAudioProcessor::laneName (lane) + " - " + p.getLoadedSampleName (lane) + ".wav"));
+        }
+    }
+    ed = nullptr;
+    p.setPlayHead (nullptr);
+    unsetenv ("AUTODRUMS_DATA_DIR");
+}
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    const juce::File outDir (argc > 1 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]) : juce::File::getCurrentWorkingDirectory().getChildFile ("out"));
+    outDir.createDirectory();
+    juce::StringArray only;
+    for (int i = 2; i < argc; ++i) only.add (argv[i]);
+    auto want = [&] (const char* s) { return only.isEmpty() ? (juce::String (s) != "train" && juce::String (s) != "demo") : only.contains (s); };
+
+    if (want ("train")) train();
+    if (want ("accuracy")) accuracy();
+    if (want ("similar")) similarTests();
+    if (want ("stress")) stress (outDir);
+    if (want ("engine")) engineTests();
+    if (want ("licence")) licenceTests();
+    if (want ("ui")) snapshots (outDir);
+    if (want ("demo")) demo (outDir);
+    if (only.contains ("video")) { videoCapture (outDir, false, true); videoCapture (outDir, true, false); }
+    if (report.isNotEmpty()) outDir.getChildFile ("results.md").replaceWithText (report);
+    std::printf ("\n%d passed, %d failed\n", passes, fails);
+    return fails == 0 ? 0 : 1;
+}

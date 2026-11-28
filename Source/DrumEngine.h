@@ -16,12 +16,18 @@ enum class DrumLane
     extra2,
     extra3,
     extra4,
+    rim,        // 2.0 (upgrade)
+    shaker,     // 2.0 (upgrade)
+    tom,        // 2.0 (upgrade)
     count
 };
 
+inline bool isUpgradeLane (DrumLane l) { return l == DrumLane::rim || l == DrumLane::shaker || l == DrumLane::tom; }
+
 enum class GrooveStyle
 {
-    house = 0
+    house = 0,
+    speedGarage
 };
 
 struct SequencerStep
@@ -51,6 +57,7 @@ public:
         temp.clear();
         temp.setSize (2, juce::jmax (maxBlockSize + 8192, 16384));
         readerFormats.registerBasicFormats();
+        activeVoices.reserve (512);
         reset();
     }
 
@@ -99,7 +106,15 @@ public:
     void setSoloMask (const std::bitset<laneCount>& mask) { soloMask = mask; }
     std::bitset<laneCount> getSoloMask() const { return soloMask; }
     void setMuteMask (const std::bitset<laneCount>& mask) { muteMask = mask; }
+    void setLockedMask (const std::bitset<laneCount>& mask) { lockedMask = mask; }   // upgrade lanes in the free version: silent
+    int getCurrentStep() const { return currentStep.load(); }
+    GrooveStyle getStyle() const { return style; }
     std::bitset<laneCount> getMuteMask() const { return muteMask; }
+
+    void clearLaneSteps (DrumLane lane) { clearLane (lane); }
+    int getPatternBars() const { return patternBars; }
+    void setMidiTrackName (const juce::String& n) { midiTrackName = n; }
+    void setExportGainDb (float db) { exportGainDb = db; }
 
     void setDefaultPattern()
     {
@@ -129,13 +144,28 @@ public:
 
             for (auto step : { 1, 3, 5, 7, 9, 11, 13, 15 })
                 setStep (DrumLane::closedHat, base + step, true, step % 4 == 1 ? 0.56f : 0.40f);
+
+            applyNewLanes (base, 0u, bar, newStyle);
         }
+
+        if (newStyle == GrooveStyle::speedGarage)
+            for (int bar = 0; bar < patternBars; ++bar)
+            {
+                const auto base = bar * stepsPerBar;
+                clearLaneStepsInBar (DrumLane::snare, base);
+                for (auto step : { 4, 12 }) setStep (DrumLane::snare, base + step, true, 0.62f);
+                for (auto step : { 7, 15 }) setStep (DrumLane::snare, base + step, true, 0.24f);
+                clearLaneStepsInBar (DrumLane::closedHat, base);
+                for (auto step : { 1, 3, 5, 7, 9, 11, 13, 15 }) setStep (DrumLane::closedHat, base + step, true, 0.40f);
+                for (auto step : { 0, 4, 8, 12 }) setStep (DrumLane::closedHat, base + step, true, 0.22f);
+            }
     }
 
     void randomizeMovement (uint32_t seed)
     {
         for (auto lane : { DrumLane::kick, DrumLane::clap, DrumLane::snare, DrumLane::openHat, DrumLane::closedHat,
-                           DrumLane::percussion, DrumLane::extra1, DrumLane::extra2, DrumLane::extra3, DrumLane::extra4 })
+                           DrumLane::percussion, DrumLane::extra1, DrumLane::extra2, DrumLane::extra3, DrumLane::extra4,
+                           DrumLane::rim, DrumLane::shaker, DrumLane::tom })
             clearLane (lane);
 
         for (int bar = 0; bar < patternBars; ++bar)
@@ -153,13 +183,10 @@ public:
         if (reader == nullptr)
             return false;
 
-        auto& slot = sampleSlots[(size_t) lane];
-        slot.buffer.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
-        reader->read (&slot.buffer, 0, (int) reader->lengthInSamples, 0, true, true);
-        slot.sourceRate = reader->sampleRate;
-        slot.name = file.getFileNameWithoutExtension();
-        slot.path = file.getFullPathName();
-        slot.key = detectKey (file, slot.buffer, slot.sourceRate);
+        SampleSlot slot;
+        if (! decodeFile (reader.get(), file, slot))
+            return false;
+        installSlot (lane, std::move (slot));
         return true;
     }
 
@@ -178,16 +205,17 @@ public:
         if (reader == nullptr)
             return false;
 
-        auto& slot = sampleSlots[(size_t) lane];
-        slot.buffer.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
-        reader->read (&slot.buffer, 0, (int) reader->lengthInSamples, 0, true, true);
+        SampleSlot slot;
+        auto b = std::make_shared<juce::AudioBuffer<float>> ((int) reader->numChannels, (int) reader->lengthInSamples);
+        reader->read (b.get(), 0, (int) reader->lengthInSamples, 0, true, true);
+        slot.data = b;
         slot.sourceRate = reader->sampleRate;
         slot.name = assetName;
         slot.path = pathLabel;
         slot.key = detectKeyFromName (assetName);
         if (slot.key.isEmpty())
-            slot.key = detectKey (juce::File (assetName), slot.buffer, slot.sourceRate);
-
+            slot.key = detectKey (juce::File (assetName), slot.buf(), slot.sourceRate);
+        installSlot (lane, std::move (slot));
         return true;
     }
 
@@ -246,7 +274,7 @@ public:
     juce::String getSampleName (DrumLane lane) const
     {
         const auto& slot = sampleSlots[(size_t) lane];
-        return slot.buffer.getNumSamples() > 0 ? slot.name : "Synthetic";
+        return slot.buf().getNumSamples() > 0 ? slot.name : "Synthetic";
     }
 
     juce::String getSampleKey (DrumLane lane) const
@@ -263,7 +291,7 @@ public:
     bool writeSampleAsWav (DrumLane lane, juce::MemoryBlock& destination) const
     {
         const auto& slot = sampleSlots[(size_t) lane];
-        if (slot.buffer.getNumSamples() <= 0 || slot.buffer.getNumChannels() <= 0)
+        if (slot.buf().getNumSamples() <= 0 || slot.buf().getNumChannels() <= 0)
             return false;
 
         juce::WavAudioFormat wav;
@@ -271,7 +299,7 @@ public:
         auto writer = std::unique_ptr<juce::AudioFormatWriter> (
             wav.createWriterFor (stream.get(),
                                  slot.sourceRate > 0.0 ? slot.sourceRate : 44100.0,
-                                 (unsigned int) slot.buffer.getNumChannels(),
+                                 (unsigned int) slot.buf().getNumChannels(),
                                  24,
                                  {},
                                  0));
@@ -280,7 +308,7 @@ public:
             return false;
 
         stream.release();
-        return writer->writeFromAudioSampleBuffer (slot.buffer, 0, slot.buffer.getNumSamples());
+        return writer->writeFromAudioSampleBuffer (slot.buf(), 0, slot.buf().getNumSamples());
     }
 
     std::vector<float> getWaveformPeaks (DrumLane lane, int bins) const
@@ -297,11 +325,11 @@ public:
     {
         std::vector<float> peaks ((size_t) juce::jmax (1, bins), 0.0f);
         const auto& slot = sampleSlots[(size_t) lane];
-        const auto samples = slot.buffer.getNumSamples();
+        const auto samples = slot.buf().getNumSamples();
         if (samples <= 0)
             return peaks;
 
-        const auto channels = slot.buffer.getNumChannels();
+        const auto channels = slot.buf().getNumChannels();
         for (int bin = 0; bin < (int) peaks.size(); ++bin)
         {
             const auto start = (bin * samples) / (int) peaks.size();
@@ -314,7 +342,7 @@ public:
                 const auto env = shaped ? ampEnvelope (lane, i, samples) * juce::Decibels::decibelsToGain (laneLevelDb[(size_t) lane])
                                         : 1.0f;
                 for (int ch = 0; ch < channels; ++ch)
-                    value += std::abs (slot.buffer.getSample (ch, i)) * env;
+                    value += std::abs (slot.buf().getSample (ch, i)) * env;
                 peak = juce::jmax (peak, value / (float) channels);
             }
 
@@ -327,15 +355,15 @@ public:
     float getSampleDurationMs (DrumLane lane) const
     {
         const auto& slot = sampleSlots[(size_t) lane];
-        if (slot.buffer.getNumSamples() > 0 && slot.sourceRate > 0.0)
-            return (float) slot.buffer.getNumSamples() * 1000.0f / (float) slot.sourceRate;
+        if (slot.buf().getNumSamples() > 0 && slot.sourceRate > 0.0)
+            return (float) slot.buf().getNumSamples() * 1000.0f / (float) slot.sourceRate;
 
         return (float) syntheticLength (lane) * 1000.0f / (float) sr;
     }
 
     bool hasSample (DrumLane lane) const
     {
-        return sampleSlots[(size_t) lane].buffer.getNumSamples() > 0;
+        return sampleSlots[(size_t) lane].buf().getNumSamples() > 0;
     }
 
     void setStep (DrumLane lane, int step, bool active, float velocity)
@@ -369,6 +397,7 @@ public:
         juce::MidiFile midiFile;
         midiFile.setTicksPerQuarterNote (960);
         juce::MidiMessageSequence seq;
+        seq.addEvent (juce::MidiMessage::textMetaEvent (3, midiTrackName), 0);   // track name
         seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4), 0);
         seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::round (60000000.0 / juce::jlimit (20.0, 300.0, fallbackBpm))), 0);
 
@@ -428,10 +457,23 @@ public:
         fallbackBpm = juce::jlimit (20.0, 300.0, bpm);
         reset();
 
-        const auto totalSamples = (int) std::ceil ((60.0 / fallbackBpm) * 4.0 * sr * (double) patternBars);
-        juce::AudioBuffer<float> loop (2, totalSamples);
+        const auto totalSamples = (int) std::llround ((60.0 / fallbackBpm) * 4.0 * sr * (double) patternBars);
+        // Render the pattern twice and keep the second pass: the tails of the last hits then ring over into the
+        // start, so the WAV loops seamlessly (no cut-off tails, no click at the loop point) at any tempo.
+        juce::AudioBuffer<float> twice (2, totalSamples * 2);
         juce::MidiBuffer dummyMidi;
-        render (loop, dummyMidi, nullptr, true);
+        for (int pos = 0; pos < twice.getNumSamples(); pos += 1024)
+        {
+            const int len = juce::jmin (1024, twice.getNumSamples() - pos);
+            juce::AudioBuffer<float> blk (twice.getArrayOfWritePointers(), 2, pos, len);
+            render (blk, dummyMidi, nullptr, true);
+        }
+        juce::AudioBuffer<float> loop (2, totalSamples);
+        for (int ch = 0; ch < 2; ++ch) loop.copyFrom (ch, 0, twice, ch, totalSamples, totalSamples);
+        // what you hear (the OUTPUT knob), and never over -1 dBFS in the file
+        loop.applyGain (juce::Decibels::decibelsToGain (exportGainDb));
+        if (const auto pk = loop.getMagnitude (0, loop.getNumSamples()); pk > 0.891f)
+            loop.applyGain (0.891f / pk);
 
         juce::WavAudioFormat wav;
         std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
@@ -481,15 +523,50 @@ public:
         renderVoices (buffer);
     }
 
-private:
+    // A decoded one-shot. Decode with decodeFile() OFF the engine lock, then installSlot() under it: the swap is a
+    // pointer move, so live swapping a sound while the pattern plays never blocks the audio thread on disk I/O.
+    // Voices hold their own reference, so a sound that's still ringing keeps playing the old sample to its end.
     struct SampleSlot
     {
-        juce::AudioBuffer<float> buffer;
+        std::shared_ptr<const juce::AudioBuffer<float>> data;
         double sourceRate = 44100.0;
         juce::String name;
         juce::String path;
         juce::String key;
+        const juce::AudioBuffer<float>& buf() const { static const juce::AudioBuffer<float> none; return data != nullptr ? *data : none; }
     };
+
+    static bool decodeFile (juce::AudioFormatReader* reader, const juce::File& file, SampleSlot& slot, double maxSeconds = 12.0)
+    {
+        if (reader == nullptr || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0)
+            return false;
+        const auto len = (int) juce::jmin<juce::int64> (reader->lengthInSamples, (juce::int64) (maxSeconds * reader->sampleRate));
+        auto b = std::make_shared<juce::AudioBuffer<float>> ((int) juce::jlimit (1u, 2u, reader->numChannels), len);
+        if (! reader->read (b.get(), 0, len, 0, true, true))
+            return false;
+        slot.data = b;
+        slot.sourceRate = reader->sampleRate;
+        slot.name = file.getFileNameWithoutExtension();
+        slot.path = file.getFullPathName();
+        slot.key = detectKey (file, *b, slot.sourceRate);
+        return true;
+    }
+
+    static bool decodeFile (juce::AudioFormatManager& fm, const juce::File& file, SampleSlot& slot)
+    {
+        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+        return decodeFile (reader.get(), file, slot);
+    }
+
+    // Returns the old sample data (keep it alive off the audio thread until voices let go of it).
+    std::shared_ptr<const juce::AudioBuffer<float>> installSlot (DrumLane lane, SampleSlot&& slot)
+    {
+        auto old = sampleSlots[(size_t) lane].data;
+        sampleSlots[(size_t) lane] = std::move (slot);
+        return old;
+    }
+
+private:
 
     struct Voice
     {
@@ -501,6 +578,7 @@ private:
         bool sample = false;
         float samplePos = 0.0f;
         float pitchRatio = 1.0f;
+        std::shared_ptr<const juce::AudioBuffer<float>> data;
     };
 
     std::array<SampleSlot, laneCount> sampleSlots;
@@ -527,6 +605,10 @@ private:
     int lastAbsoluteStep = unsetStep;
     std::bitset<laneCount> soloMask;
     std::bitset<laneCount> muteMask;
+    std::bitset<laneCount> lockedMask;
+    std::atomic<int> currentStep { -1 };
+    juce::String midiTrackName { "AutoDrums" };
+    float exportGainDb = 0.0f;
 
     void clearPattern()
     {
@@ -559,6 +641,55 @@ private:
     void applyRandomBankForBar (int baseStep, uint32_t seed, int bar)
     {
         applyHouseBank (baseStep, seed, bar);
+        if (style == GrooveStyle::speedGarage)
+            applyGarageBank (baseStep, seed);
+        applyNewLanes (baseStep, seed, bar, style);
+    }
+
+    // Speed garage on top of the house bank: snare on 2 + 4 with skippy ghosts, busier swung hats, a skip kick.
+    void applyGarageBank (int baseStep, uint32_t seed)
+    {
+        clearLaneStepsInBar (DrumLane::snare, baseStep);
+        applySteps (DrumLane::snare, baseStep, { 4, 12 }, 0.60f, (int) seed);
+        switch (seed % 4u)
+        {
+            case 0:  applySteps (DrumLane::snare, baseStep, { 7, 15 }, 0.22f + 0.15f * variation, (int) seed); break;
+            case 1:  applySteps (DrumLane::snare, baseStep, { 7, 10, 15 }, 0.22f + 0.15f * variation, (int) seed); break;
+            case 2:  applySteps (DrumLane::snare, baseStep, { 3, 11, 14 }, 0.20f + 0.15f * variation, (int) seed); break;
+            default: applySteps (DrumLane::snare, baseStep, { 6, 15 }, 0.24f + 0.15f * variation, (int) seed); break;
+        }
+        clearLaneStepsInBar (DrumLane::closedHat, baseStep);
+        applySteps (DrumLane::closedHat, baseStep, { 1, 3, 5, 7, 9, 11, 13, 15 }, 0.34f + density * 0.2f, (int) seed);
+        if (density > 0.5f)
+            applySteps (DrumLane::closedHat, baseStep, { 0, 4, 8, 12 }, 0.18f + density * 0.1f, (int) seed);
+        if (seed % 3u == 0u)
+            applySteps (DrumLane::kick, baseStep, { 14 }, 0.62f, (int) seed);
+    }
+
+    // 2.0 lanes. Rim: garage off-beat clicks. Shaker: 16ths with the off-beats up. Tom: a fill into the next phrase.
+    void applyNewLanes (int baseStep, uint32_t seed, int bar, GrooveStyle st)
+    {
+        const bool garage = st == GrooveStyle::speedGarage;
+        clearLaneStepsInBar (DrumLane::rim, baseStep);
+        clearLaneStepsInBar (DrumLane::shaker, baseStep);
+        clearLaneStepsInBar (DrumLane::tom, baseStep);
+        switch (seed % 3u)
+        {
+            case 0:  applySteps (DrumLane::rim, baseStep, garage ? std::initializer_list<int> { 3, 10 } : std::initializer_list<int> { 7, 14 }, 0.50f, (int) seed); break;
+            case 1:  applySteps (DrumLane::rim, baseStep, garage ? std::initializer_list<int> { 3, 6, 11 } : std::initializer_list<int> { 3, 11 }, 0.46f, (int) seed); break;
+            default: applySteps (DrumLane::rim, baseStep, garage ? std::initializer_list<int> { 2, 10, 13 } : std::initializer_list<int> { 10 }, 0.48f, (int) seed); break;
+        }
+        for (int s = 0; s < stepsPerBar; ++s)
+        {
+            if (density < 0.45f && (s & 1) == 0) continue;
+            const float v = s % 4 == 2 ? 0.46f : (s & 1) ? 0.30f : 0.20f;
+            setStep (DrumLane::shaker, baseStep + s, true, juce::jlimit (0.05f, 1.0f, v + 0.05f * pseudoRandom01 ((int) seed + s * 7)));
+        }
+        if (bar == patternBars - 1 && patternBars >= 2)
+            applySteps (DrumLane::tom, baseStep, seed % 2u == 0u ? std::initializer_list<int> { 13, 14, 15 }
+                                                                  : std::initializer_list<int> { 10, 13, 15 }, 0.62f, (int) seed);
+        else if (patternBars == 1 && seed % 2u == 1u)
+            applySteps (DrumLane::tom, baseStep, { 15 }, 0.55f, (int) seed);
     }
 
     void applyHouseBank (int baseStep, uint32_t seed, int bar)
@@ -615,6 +746,7 @@ private:
             activeVoices.clear();
             lastStep = -1;
             lastAbsoluteStep = unsetStep;
+            currentStep.store (-1);
             return;
         }
 
@@ -646,6 +778,7 @@ private:
             if (absoluteStep != lastAbsoluteStep && localPhase >= 0.0 && ! crossedHostLoopEnd)
             {
                 triggerStep (step, sample, samplesPerStep);
+                currentStep.store (step);
                 lastStep = step;
                 lastAbsoluteStep = absoluteStep;
             }
@@ -675,7 +808,7 @@ private:
 
     bool shouldRenderLane (int lane) const
     {
-        if (muteMask.test ((size_t) lane))
+        if (muteMask.test ((size_t) lane) || lockedMask.test ((size_t) lane))
             return false;
 
         return soloMask.none() || soloMask.test ((size_t) lane);
@@ -707,10 +840,13 @@ private:
         voice.pitchRatio = std::pow (2.0f, lanePitch[(size_t) lane] / 12.0f);
 
         const auto& slot = sampleSlots[(size_t) lane];
-        voice.sample = slot.buffer.getNumSamples() > 0;
-        voice.length = voice.sample ? (int) std::ceil ((float) slot.buffer.getNumSamples() / voice.pitchRatio)
+        voice.sample = slot.buf().getNumSamples() > 0;
+        voice.data = slot.data;
+        voice.length = voice.sample ? (int) std::ceil ((float) slot.buf().getNumSamples() / voice.pitchRatio)
                                     : syntheticLength (lane);
-        activeVoices.push_back (voice);
+        if (activeVoices.size() >= 500)
+            activeVoices.erase (activeVoices.begin());
+        activeVoices.push_back (std::move (voice));
     }
 
     void renderVoices (juce::AudioBuffer<float>& output)
@@ -750,17 +886,19 @@ private:
 
     float sampleValue (const Voice& voice) const
     {
-        const auto& slot = sampleSlots[(size_t) voice.lane];
-        if (slot.buffer.getNumSamples() == 0)
+        if (voice.data == nullptr || voice.data->getNumSamples() == 0)
+            return 0.0f;
+        const auto& buffer = *voice.data;
+        if (buffer.getNumSamples() == 0)
             return 0.0f;
 
-        const auto pos = juce::jlimit (0.0f, (float) slot.buffer.getNumSamples() - 1.001f, voice.samplePos);
+        const auto pos = juce::jlimit (0.0f, (float) buffer.getNumSamples() - 1.001f, voice.samplePos);
         const auto idx = (int) pos;
         const auto frac = pos - (float) idx;
-        const auto idx2 = juce::jmin (idx + 1, slot.buffer.getNumSamples() - 1);
+        const auto idx2 = juce::jmin (idx + 1, buffer.getNumSamples() - 1);
 
-        const auto ch0 = slot.buffer.getReadPointer (0);
-        const auto ch1 = slot.buffer.getNumChannels() > 1 ? slot.buffer.getReadPointer (1) : ch0;
+        const auto ch0 = buffer.getReadPointer (0);
+        const auto ch1 = buffer.getNumChannels() > 1 ? buffer.getReadPointer (1) : ch0;
         const auto a = 0.5f * (ch0[idx] + ch1[idx]);
         const auto b = 0.5f * (ch0[idx2] + ch1[idx2]);
         return a + (b - a) * frac;
@@ -818,6 +956,19 @@ private:
             case DrumLane::extra4:
                 return noise (sample * 37 + 5) * env * 0.25f;
 
+            case DrumLane::rim:
+                return (std::sin (2.0f * juce::MathConstants<float>::pi * 1650.0f * t) * 0.35f + noise (sample * 19 + 3) * 0.2f)
+                       * std::pow (1.0f - x, 6.0f);
+
+            case DrumLane::shaker:
+                return (noise (sample * 61 + 9) - noise (sample * 43 + 1) * 0.6f) * std::sin (juce::MathConstants<float>::pi * x) * 0.22f;
+
+            case DrumLane::tom:
+            {
+                const auto freq = (110.0f + 60.0f * std::exp (-t * 20.0f)) * std::pow (2.0f, lanePitch[(size_t) DrumLane::tom] / 12.0f);
+                return std::sin (2.0f * juce::MathConstants<float>::pi * freq * t) * env * 0.7f;
+            }
+
             case DrumLane::count:
                 break;
         }
@@ -840,6 +991,9 @@ private:
             case DrumLane::extra2:
             case DrumLane::extra3:
             case DrumLane::extra4:       return (int) (sr * 0.16);
+            case DrumLane::rim:          return (int) (sr * 0.06);
+            case DrumLane::shaker:       return (int) (sr * 0.09);
+            case DrumLane::tom:          return (int) (sr * 0.35);
             case DrumLane::count:        break;
         }
 
@@ -861,6 +1015,9 @@ private:
             case DrumLane::extra2:
             case DrumLane::extra3:
             case DrumLane::extra4:       return 0.55f;
+            case DrumLane::rim:          return 0.50f;
+            case DrumLane::shaker:       return 0.32f;
+            case DrumLane::tom:          return 0.62f;
             case DrumLane::count:        break;
         }
 
@@ -915,6 +1072,9 @@ private:
             case DrumLane::extra2:     return 77;
             case DrumLane::extra3:     return 78;
             case DrumLane::extra4:     return 79;
+            case DrumLane::rim:        return 37;
+            case DrumLane::shaker:     return 70;
+            case DrumLane::tom:        return 45;
             case DrumLane::count:      break;
         }
 
@@ -938,6 +1098,10 @@ private:
             case 75:
             case 76:
             case 77: return DrumLane::percussion;
+            case 37: return DrumLane::rim;
+            case 69:
+            case 70: return DrumLane::shaker;
+            case 41: case 43: case 45: case 47: case 48: case 50: return DrumLane::tom;
             default: break;
         }
 
