@@ -1040,7 +1040,7 @@ static void videoCapture (const juce::File& outDir, bool pressRandom, bool stems
     const double pressAt = 4.0 * barSec;   // bar 5 starts here
     bool pressed = false;
     // the two crops of the 1240x800 UI: header + RANDOM strip, then the grid, both at 1080 wide
-    const juce::Rectangle<int> topArea (30, 22, 1180, 142), gridArea (30, 164, 1180, 572);
+    const juce::Rectangle<int> topArea (30, 8, 1180, 156), gridArea (30, 164, 1180, 572);
     const float sc = (float) VW / 1180.0f;
     juce::Image frame (juce::Image::ARGB, VW, VH, true);
     for (int f = 0; f < frames; ++f)

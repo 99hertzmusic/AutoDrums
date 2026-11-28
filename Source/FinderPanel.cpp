@@ -356,12 +356,14 @@ void FinderPanel::paint (juce::Graphics& g)
         const int c = chipOrder[i];
         auto b = chipBounds (i).toFloat();
         const bool on = similarTo.isEmpty() && c == cat;
-        g.setColour (on ? Pal::accent.withAlpha (0.18f) : juce::Colour (0xff1b1c1f));
+        const auto cc = LaneCol::forCategory (c);
+        g.setColour (on ? cc.withAlpha (0.2f) : juce::Colour (0xff1b1c1f));
         g.fillRoundedRectangle (b, 4.0f);
-        g.setColour (on ? Pal::accent : juce::Colours::black);
+        g.setColour (on ? cc : juce::Colours::black);
         g.drawRoundedRectangle (b.reduced (0.5f), 4.0f, 1.0f);
+        if (! on && counts[(size_t) c] > 0) { g.setColour (cc.withAlpha (0.8f)); g.fillRoundedRectangle (b.withHeight (2.0f).reduced (6.0f, 0.0f).translated (0.0f, b.getHeight() - 3.0f), 1.0f); }
         g.setFont (Fonts::silkSemi (11.5f, 0.1f));
-        g.setColour (on ? Pal::accent : (counts[(size_t) c] > 0 ? Pal::silkMid : Pal::silkLo.withAlpha (0.6f)));
+        g.setColour (on ? cc : (counts[(size_t) c] > 0 ? Pal::silkMid : Pal::silkLo.withAlpha (0.6f)));
         g.drawText (df::catShort (c), b, juce::Justification::centred);
     }
 

@@ -19,6 +19,35 @@ namespace Pal
     static const juce::Colour cell      { 0xff26272b };
     static const juce::Colour cellBeat  { 0xff2f3035 };
 }
+// Lane colours (Sam, 28 Nov: "can all AutoDrums lanes have different colours?"). Kick family warm, hats cool,
+// percussion greens / purples; every one bright enough to read on the near-black panel in a phone-sized video crop.
+// The plugin accent stays for global controls.
+namespace LaneCol
+{
+    inline juce::Colour forLane (int lane)   // DrumLane order
+    {
+        switch (lane)
+        {
+            case 0:  return juce::Colour (0xffff5a4e);   // kick: red
+            case 1:  return juce::Colour (0xffff9f43);   // clap: orange
+            case 2:  return juce::Colour (0xffffcf4d);   // snare: amber
+            case 3:  return juce::Colour (0xff5b9dff);   // open hat: blue
+            case 4:  return juce::Colour (0xff4fd8ff);   // closed hat: cyan
+            case 5:  return juce::Colour (0xffa9bccc);   // crash / ride: steel
+            case 6:  return juce::Colour (0xff9be55c);   // perc: lime
+            case 11: return juce::Colour (0xffb98cff);   // rim: violet
+            case 12: return juce::Colour (0xff4fe3a3);   // shaker: mint
+            case 13: return juce::Colour (0xffe56bff);   // tom: magenta
+            default: return juce::Colour (0xffc4c8ce);   // extras: light grey
+        }
+    }
+    inline juce::Colour forCategory (int cat)   // df::Cat order -> the lane that browses it
+    {
+        static const int laneOf[] { 0, 2, 1, 4, 3, 11, 6, 13, 5, 12 };
+        return cat >= 0 && cat < 10 ? forLane (laneOf[cat]) : juce::Colour (0xff5ce65c);
+    }
+}
+
 // ── Fonts (embedded, OFL: Barlow Condensed + Share Tech Mono) ────────────────
 namespace Fonts
 {

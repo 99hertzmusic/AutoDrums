@@ -261,7 +261,7 @@ void LaneGrid::paint (juce::Graphics& g)
                 g.fillRoundedRectangle (c, 3.0f);
                 if (st.active)
                 {
-                    const auto col = locked ? Pal::silkLo : Pal::accent;
+                    const auto col = locked ? Pal::silkLo : LaneCol::forLane ((int) lane);
                     if (s == playStep && ! locked)
                     {   // the hit playing right now lights up
                         g.setColour (col.withAlpha (0.35f));
@@ -270,8 +270,8 @@ void LaneGrid::paint (juce::Graphics& g)
                         g.fillRoundedRectangle (c.reduced (1.0f), 2.5f);
                     }
                     else
-                    {
-                        g.setColour (col.withAlpha (0.35f + 0.65f * st.velocity));
+                    {   // ghosts / quiet hits: a dimmer version of the lane colour
+                        g.setColour (col.withMultipliedBrightness (0.45f + 0.55f * st.velocity).withAlpha (0.55f + 0.45f * st.velocity));
                         g.fillRoundedRectangle (c.reduced (2.0f), 2.5f);
                     }
                 }
@@ -294,16 +294,18 @@ void LaneGrid::paint (juce::Graphics& g)
         const bool sel = lane == ed.getSelectedLane();
         const bool locked = p.laneLocked (lane);
         auto row = juce::Rectangle<float> (0.0f, (float) y + 2.0f, (float) nameW - 6.0f, (float) rowH - 4.0f);
-        g.setColour (sel ? Pal::accent.withAlpha (0.14f) : juce::Colour (0xff1b1c1f));
+        const auto lc = locked ? Pal::silkLo : LaneCol::forLane ((int) lane);
+        g.setColour (sel ? lc.withAlpha (0.16f) : juce::Colour (0xff1b1c1f));
         g.fillRoundedRectangle (row, 4.0f);
-        if (sel) { g.setColour (Pal::accent); g.fillRoundedRectangle (row.withWidth (3.0f), 1.5f); }
+        g.setColour (lc.withAlpha (sel ? 1.0f : 0.75f));   // every lane wears its colour on the left edge
+        g.fillRoundedRectangle (row.withWidth (sel ? 4.0f : 3.0f), 1.5f);
         if (r == dropRow) { g.setColour (Pal::accent); g.drawRoundedRectangle (row, 4.0f, 1.5f); }
         // keep (SHUFFLE KIT lock) dot
         const bool kept = p.isLaneKept ((int) lane);
         g.setColour (kept ? Pal::accent : Pal::lampOff);
         g.fillEllipse (row.getX() + 9.0f, row.getCentreY() - 3.5f, 7.0f, 7.0f);
         g.setFont (Fonts::silkSemi (rowH > 30 ? 20.0f : 14.0f, 0.12f));
-        g.setColour (locked ? Pal::silkLo : (sel ? Pal::silk : Pal::silkMid));
+        g.setColour (locked ? Pal::silkLo : (sel ? lc.brighter (0.25f) : lc.interpolatedWith (Pal::silk, 0.45f)));
         g.drawFittedText (AutoDrumsAudioProcessor::laneName (lane).toUpperCase(), row.withTrimmedLeft (24.0f).withWidth (rowH > 30 ? 96.0f : 84.0f).toNearestInt(),
                           juce::Justification::centredLeft, 1, 0.7f);
         if (locked) padlock (g, { row.getX() + 100.0f, row.getY() + 5.0f, 9.0f, 11.0f }, Pal::silkLo);
@@ -761,10 +763,10 @@ void AutoDrumsAudioProcessorEditor::resized()
     keys.removeFromLeft (8);
     fillsButton.setBounds (keys.removeFromLeft (80)); keys.removeFromLeft (8);
     presetsButton.setBounds (keys.removeFromLeft (90));
-    amountKnob.setBounds (920, 26, 66, 76);
-    densityKnob.setBounds (990, 26, 66, 76);
-    variationKnob.setBounds (1060, 26, 66, 76);
-    outputKnob.setBounds (1130, 26, 66, 76);
+    amountKnob.setBounds (920, 38, 66, 70);
+    densityKnob.setBounds (990, 38, 66, 70);
+    variationKnob.setBounds (1060, 38, 66, 70);
+    outputKnob.setBounds (1130, 38, 66, 70);
 
     auto strip = juce::Rectangle<int> (padX, 122, gridW, 38);
     randomButton.setBounds (strip.removeFromLeft (90)); strip.removeFromLeft (5);
