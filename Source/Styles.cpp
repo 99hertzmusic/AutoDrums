@@ -119,14 +119,15 @@ std::vector<StyleDef>& defs()
             L (D::openHat,   "..............4."),
             L (D::percussion,"...3.......3...."),
             L (D::tom,       "................", "............5.67") });
-        add ("Hard House", "Pounding 4x4 with the bouncing offbeat hat and snare rolls", 150, 50.0f, true, {
+        add ("Hard House", "UK classic: offbeat open hats, driving claps, rolling 16th hats, tom fills and snare rolls into the drop (148 BPM)", 148, 50.0f, true, {
             L (D::kick,      "F...F...F...F..."),
-            L (D::clap,      "....F.......F..."),
+            L (D::clap,      "....F.......F..3", "..........6.7.89"),
             L (D::snare,     "..............45", "........56677889"),
-            L (D::closedHat, ".6.6.6.6.6.6.6.6"),
+            L (D::closedHat, "6363636363636363"),
             L (D::openHat,   "..F...F...F...F."),
             L (D::rim,       "...4......4....."),
-            L (D::percussion,".......4.......4") });
+            L (D::percussion,".......4.......4", "............6789"),
+            L (D::tom,       "................", "........5.6.7.89") });
         add ("Afro House", "4x4 with clave rim, shaker 16ths and conga rhythms", 122, 56.0f, false, {
             L (D::kick,      "F...F...F...F..."),
             L (D::clap,      "....5.......5..."),
@@ -163,6 +164,23 @@ std::vector<StyleDef>& defs()
             L (D::rim,       "...5.......5...."),
             L (D::shaker,    "3636363636363636"),
             L (D::percussion,"......3.......3.") });
+        // Hard house family (Sam 28 Nov: "add hard house"). The donk / bounce plays on the TOM lane (a short pitched bass).
+        add ("Hard Bounce", "The donk on the offbeat, bouncy 4x4, busy 16th percussion, rave rolls (150 BPM)", 150, 52.0f, true, {
+            L (D::kick,      "F...F...F...F..."),
+            L (D::clap,      "....F.......F..."),
+            L (D::snare,     "................", "........45678999"),
+            L (D::closedHat, "5757575757575757"),
+            L (D::openHat,   "..F...F...F...F."),
+            L (D::tom,       "..F...F3..F...F4", "..F...F...F.7899"),
+            L (D::percussion,"6464646464646464", "............7899"),
+            L (D::shaker,    "3333333333333333") });
+        add ("Hard Dance / Trance", "Straight 4x4, offbeat hats, a crash on the 1 of each phrase, snare-roll builds (150 BPM)", 150, 50.0f, true, {
+            L (D::kick,      "F...F...F...F...", "............-..."),
+            L (D::clap,      "....F.......F..."),
+            L (D::snare,     "................", "4.4.4.4.56789999"),
+            L (D::closedHat, "3535353535353535"),
+            L (D::openHat,   "..F...F...F...F."),
+            L (D::percussion,"...4.......4....") });
         return v;
     }();
     return s;
@@ -207,7 +225,7 @@ bool isFillBar (int bar, int bars, int fills, bool* light)
             if (bars >= 8) { if ((bar + 1) % 8 == 0) return true; if ((bar + 1) % 4 == 0) { if (light) *light = true; return true; } return false; }
             if (bars == 4) return bar == 3;
             if (bars == 2) { if (bar == 1) { if (light) *light = true; return true; } return false; }
-            return false;
+            return false;   // 1 bar: no fill (it would be in every loop)
         default: return false;
     }
 }
@@ -286,12 +304,14 @@ static void applyLearnedFills (DrumEngine& e, const Params& p, int bars)
         for (int i = numFillMoves - 1; i > 0; --i) std::swap (order[(size_t) i], order[(size_t) r.nextInt (i + 1)]);
         // the most typical moves get the first roll (stable sort keeps the shuffle among equal rates)
         std::stable_sort (order.begin(), order.end(), [&] (int a, int b) { return L.rate[(size_t) where][(size_t) a] > L.rate[(size_t) where][(size_t) b]; });
+        // a real fill bar always gets at least one move (pass 2 takes the most typical one), whatever VARIATION is
+        for (int pass = 0; pass < (where == wBar2 ? 1 : 2); ++pass)
         for (int mv : order)
         {
-            if (moves >= maxMoves) break;
+            if (moves >= maxMoves || (pass == 1 && moves > 0)) break;
             if (mv == fmGapLastBeat && get (p.style).keepBuiltInFills && where != wBar2) continue;   // keep the snare rush
             const float rate = L.rate[(size_t) where][(size_t) mv] * scale;
-            if (rate <= 0.0f || r.nextFloat() >= rate) continue;
+            if (rate <= 0.0f || (pass == 0 && r.nextFloat() >= rate)) continue;
             const auto bb = backbeat (bar);
             switch (mv)
             {
@@ -384,17 +404,18 @@ void generate (DrumEngine& e, const Params& p)
             for (int s = 0; s < 16; ++s)
             {
                 int wt = m->body[(size_t) s];
+                bool fillHit = false;   // a fill's notes always play (else low DENSITY hides the fill: Speed Garage, 30 Nov)
                 if (fill)
                 {
                     const int f = m->fill[(size_t) s];
                     if (light && s < 12) {}
                     else if (f < 0) wt = 0;
-                    else if (f > 0) wt = juce::jmax (wt, light ? (int) (f * 0.85f) : f);
+                    else if (f > 0) { wt = juce::jmax (wt, light ? (int) (f * 0.85f) : f); fillHit = true; }
                 }
                 if (wt <= 0) continue;
                 const bool anchor = wt >= 255;
                 const float level = anchor ? 255.0f : (float) wt + chaos[(size_t) s] * p.amount * 120.0f;
-                const bool on = anchor ? p.density > 0.02f : level > T;
+                const bool on = anchor ? p.density > 0.02f : (fillHit || level > T);
                 if (on) e.setStep (lane, bar * 16 + s, true, velocityFor (level, r));
             }
         }
@@ -533,7 +554,7 @@ bool loadAnalysisRules (const juce::var& root, const juce::String& from)
     const std::pair<const char*, std::vector<const char*>> targets[] {
         { "house", { "House" } }, { "speed_garage", { "Speed Garage" } }, { "ukg_2step", { "UK Garage 2-Step" } },
         { "ukg_4x4", { "UK Garage 4x4" } }, { "tech_house", { "Tech House" } }, { "deep_minimal", { "Deep / Minimal" } },
-        { "hard_house", { "Hard House" } }, { "breaks_jungle", { "Breaks", "Jungle Rollers", "Jungle Choppy Break" } } };
+        { "hard_house", { "Hard House", "Hard Bounce", "Hard Dance / Trance" } }, { "breaks_jungle", { "Breaks", "Jungle Rollers", "Jungle Choppy Break" } } };
     static const char* moveNames[numFillMoves] { "clapsnare_added_last_beat", "clapsnare_on_15_or_16", "clapsnare_roll", "clapsnare_roll_long",
         "snare_pickup_16", "kick_removed_beat4", "kick_removed_2nd_half", "kick_added_last_beat", "openhat_added", "openhat_added_last_beat",
         "hat_roll", "perc_roll", "gap_last_beat" };
@@ -637,8 +658,12 @@ bool loadAnalysisRules (const juce::var& root, const juce::String& from)
                     // jungle: the learned kick, swing and fill rates; the ghost-heavy snare / clap writing stays built-in
                     // (breaks_jungle pools 130 BPM breaks with jungle, and its clap / snare split is noisy)
                     if (def.name.startsWith ("Jungle")) def.learned.lanes[(size_t) D::snare].on = def.learned.lanes[(size_t) D::clap].on = false;
+                    // the bounce keeps its own kick; hard dance / trance stays straight and keeps its snare-roll builds
+                    if (def.name == "Hard Bounce") def.learned.lanes[(size_t) D::kick].on = false;
+                    if (def.name == "Hard Dance / Trance") def.learned.lanes[(size_t) D::snare].on = false;
+                    if (def.name.startsWith ("Hard")) def.keepBuiltInFills = true;
                     def.keepBuiltInFills = def.name.startsWith ("Jungle");
-                    if (sw.isObject())
+                    if (sw.isObject() && def.name != "Hard Dance / Trance")
                         if (const double m = middleOf (sw["mpc_percent"]); m >= 50.0) def.swingPct = (float) juce::jlimit (50.0, 70.0, m);
                     ++used;
                 }
@@ -651,62 +676,71 @@ bool loadAnalysisRules (const juce::var& root, const juce::String& from)
 namespace
 {
 const Preset presets[] = {
-    { "Classic 4x4",         0, 0.70f, 0.30f, 0.20f, 101, 8, fillsAuto, "909",    "The plain house groove: clap on 2 + 4, open hats on the off-beat.", 1 },
-    { "Late Night Shuffle",  0, 0.62f, 0.45f, 0.35f, 233, 8, fillsAuto, "",       "Looser hats, a few ghost snares." },
-    { "Peak Time",           0, 0.85f, 0.40f, 0.30f, 377, 8, fills4,    "punchy", "Busy top end and a fill every 4 bars." },
-    { "Warehouse",           0, 0.55f, 0.25f, 0.15f, 512, 4, fillsAuto, "",       "Stripped back: kick, clap, hats." },
+    { "Classic 4x4",         0, 0.52f, 0.10f, 0.05f, 101, 8, fillsAuto, "909",    "The plain house groove: clap on 2 + 4, open hats on the off-beat.", 1 },
+    { "Late Night Shuffle",  0, 0.45f, 0.15f, 0.08f, 233, 8, fillsAuto, "",       "Looser hats, a few ghost snares." },
+    { "Peak Time",           0, 0.68f, 0.15f, 0.08f, 377, 8, fills4,    "punchy", "Busy top end and a fill every 4 bars." },
+    { "Warehouse",           0, 0.35f, 0.08f, 0.05f, 512, 4, fillsAuto, "",       "Stripped back: kick, clap, hats." },
 
-    { "Bassline Bounce",     1, 0.75f, 0.35f, 0.25f, 141, 8, fillsAuto, "garage", "Skippy ghosts under a 4x4 kick." },
-    { "Organ Era",           1, 0.68f, 0.30f, 0.20f, 262, 8, fills8,    "",       "Classic late-90s swing." },
-    { "Dark Speed",          1, 0.82f, 0.50f, 0.35f, 389, 8, fillsAuto, "",       "More snare rolls, more movement." },
-    { "Dub Garage",          1, 0.58f, 0.30f, 0.20f, 431, 4, fillsAuto, "",       "Space between the hits." },
+    { "Bassline Bounce",     1, 0.58f, 0.14f, 0.07f, 141, 8, fillsAuto, "garage", "Skippy ghosts under a 4x4 kick." },
+    { "Organ Era",           1, 0.51f, 0.12f, 0.06f, 262, 8, fills8,    "",       "Classic late-90s swing." },
+    { "Dark Speed",          1, 0.65f, 0.20f, 0.10f, 389, 8, fillsAuto, "",       "More snare rolls, more movement." },
+    { "Dub Garage",          1, 0.41f, 0.12f, 0.06f, 431, 4, fillsAuto, "",       "Space between the hits." },
 
-    { "Sunday 2-Step",       2, 0.68f, 0.35f, 0.25f, 151, 8, fillsAuto, "",       "Kick on 1 and the & of 3, ghosted snares." },
-    { "Skippy Rims",         2, 0.75f, 0.45f, 0.30f, 277, 8, fillsAuto, "rim",    "Rims doing the skipping." },
-    { "Shuffle Heavy",       2, 0.80f, 0.55f, 0.40f, 359, 8, fills4,    "",       "Heavier swing and more pickups." },
-    { "Bare 2-Step",         2, 0.52f, 0.25f, 0.15f, 467, 4, fillsAuto, "",       "Just the bones of the groove." },
+    { "Sunday 2-Step",       2, 0.51f, 0.14f, 0.07f, 151, 8, fillsAuto, "",       "Kick on 1 and the & of 3, ghosted snares." },
+    { "Skippy Rims",         2, 0.66f, 0.18f, 0.03f, 277, 8, fillsAuto, "rim",    "Rims doing the skipping." },
+    { "Shuffle Heavy",       2, 0.78f, 0.22f, 0.05f, 359, 8, fills4,    "",       "Heavier swing and more pickups." },
+    { "Bare 2-Step",         2, 0.42f, 0.10f, 0.02f, 467, 4, fillsAuto, "",       "Just the bones of the groove." },
 
-    { "Rolling Groove",      3, 0.72f, 0.35f, 0.25f, 163, 8, fillsAuto, "",       "Bongos and rims rolling under a 4x4." },
-    { "Clap Roll Ending",    3, 0.70f, 0.30f, 0.20f, 281, 8, fills4,    "",       "A clap roll at the end of bar 4 and 8." },
-    { "Percussive",          3, 0.85f, 0.45f, 0.35f, 397, 8, fillsAuto, "perc",   "Lots of percussion, busy shaker." },
-    { "Minimal Tech",        3, 0.55f, 0.30f, 0.20f, 443, 8, fills8,    "",       "Fewer hits, more space." },
+    { "Rolling Groove",      3, 0.55f, 0.14f, 0.07f, 163, 8, fillsAuto, "",       "Bongos and rims rolling under a 4x4." },
+    { "Clap Roll Ending",    3, 0.53f, 0.12f, 0.06f, 281, 8, fills4,    "",       "A clap roll at the end of bar 4 and 8." },
+    { "Percussive",          3, 0.68f, 0.18f, 0.10f, 397, 8, fillsAuto, "perc",   "Lots of percussion, busy shaker." },
+    { "Minimal Tech",        3, 0.38f, 0.12f, 0.06f, 443, 8, fills8,    "",       "Fewer hits, more space." },
 
-    { "Late Hours",          4, 0.62f, 0.30f, 0.20f, 173, 8, fillsAuto, "",       "Sparse rims and a soft clap." },
-    { "Tight Minimal",       4, 0.72f, 0.40f, 0.30f, 293, 8, fills8,    "",       "Clicky and tight." },
-    { "Deep Space",          4, 0.48f, 0.25f, 0.15f, 409, 8, fillsOff,  "",       "Almost nothing: kick, shaker, the odd rim." },
+    { "Late Hours",          4, 0.55f, 0.12f, 0.06f, 173, 8, fillsAuto, "",       "Sparse rims and a soft clap." },
+    { "Tight Minimal",       4, 0.62f, 0.16f, 0.09f, 293, 8, fills8,    "",       "Clicky and tight." },
+    { "Deep Space",          4, 0.48f, 0.10f, 0.04f, 409, 8, fillsOff,  "",       "Almost nothing: kick, shaker, the odd rim." },
 
-    { "Big Beat",            5, 0.72f, 0.35f, 0.30f, 181, 8, fillsAuto, "break",  "Broken kick, heavy snare." },
-    { "Ghost Notes",         5, 0.82f, 0.50f, 0.40f, 307, 8, fillsAuto, "",       "More ghost snares in between." },
-    { "Nu Skool",            5, 0.65f, 0.40f, 0.25f, 419, 4, fills4,    "",       "Tighter and punchier." },
+    { "Big Beat",            5, 0.78f, 0.21f, 0.08f, 181, 8, fillsAuto, "break",  "Broken kick, heavy snare." },
+    { "Ghost Notes",         5, 0.74f, 0.30f, 0.20f, 307, 8, fillsAuto, "",       "More ghost snares in between." },
+    { "Nu Skool",            5, 0.64f, 0.24f, 0.12f, 419, 4, fills4,    "",       "Tighter and punchier." },
 
     { "Jungle Rollers (Classic)", 12, 0.75f, 0.15f, 0.10f, 101, 4, fillsOff, "", "The groove from our most-watched video, on the jungle kit.", 2 },
-    { "Video Game Roller",   6, 0.75f, 0.35f, 0.30f, 191, 8, fillsAuto, "",       "Rolling ghosts on the Video Game Jungle kit.", 2 },
-    { "Night Racer",         6, 0.85f, 0.45f, 0.35f, 313, 8, fills4,    "",       "Busier, with a snare rush every 4 bars.", 2 },
-    { "Liquid Roll",         6, 0.62f, 0.30f, 0.20f, 421, 8, fillsAuto, "",       "Lighter ghosts, smooth shuffle." },
-    { "Dark Roller",         6, 0.80f, 0.40f, 0.30f, 557, 8, fills8,    "",       "Driving, one big rush into bar 1.", 2 },
+    { "Video Game Roller",   6, 0.67f, 0.21f, 0.15f, 191, 8, fillsAuto, "",       "Rolling ghosts on the Video Game Jungle kit.", 2 },
+    { "Night Racer",         6, 0.77f, 0.27f, 0.17f, 313, 8, fills4,    "",       "Busier, with a snare rush every 4 bars.", 2 },
+    { "Liquid Roll",         6, 0.54f, 0.18f, 0.10f, 421, 8, fillsAuto, "",       "Lighter ghosts, smooth shuffle." },
+    { "Dark Roller",         6, 0.72f, 0.24f, 0.15f, 557, 8, fills8,    "",       "Driving, one big rush into bar 1.", 2 },
 
-    { "Cartridge Chop",      7, 0.80f, 0.50f, 0.45f, 211, 8, fillsAuto, "",       "Chopped-break feel from one-shots, ride on top.", 2 },
-    { "Rush Hour",           7, 0.88f, 0.60f, 0.50f, 337, 8, fills4,    "",       "Snare rushes every 4 bars.", 2 },
-    { "Edit Heavy",          7, 0.75f, 0.70f, 0.70f, 449, 8, fillsAuto, "",       "Every bar a different chop." },
-    { "Tidy Break",          7, 0.65f, 0.30f, 0.20f, 563, 4, fillsAuto, "",       "The break idea, kept tidy." },
+    { "Cartridge Chop",      7, 0.72f, 0.30f, 0.23f, 211, 8, fillsAuto, "",       "Chopped-break feel from one-shots, ride on top.", 2 },
+    { "Rush Hour",           7, 0.80f, 0.36f, 0.25f, 337, 8, fills4,    "",       "Snare rushes every 4 bars.", 2 },
+    { "Edit Heavy",          7, 0.67f, 0.42f, 0.35f, 449, 8, fillsAuto, "",       "Every bar a different chop." },
+    { "Tidy Break",          7, 0.57f, 0.18f, 0.10f, 563, 4, fillsAuto, "",       "The break idea, kept tidy." },
 
-    { "Steppers",            8, 0.55f, 0.30f, 0.20f, 223, 8, fillsAuto, "",       "Half-time weight: kick, one snare, space.", 2 },
-    { "Dub Steppers",        8, 0.45f, 0.25f, 0.15f, 347, 8, fills8,    "",       "Even sparser, tom fill into the switch." },
-    { "Heavy Halftime",      8, 0.70f, 0.40f, 0.30f, 457, 8, fills4,    "",       "More hats and ghosts.", 2 },
+    { "Steppers",            8, 0.47f, 0.18f, 0.10f, 223, 8, fillsAuto, "",       "Half-time weight: kick, one snare, space.", 2 },
+    { "Dub Steppers",        8, 0.42f, 0.15f, 0.07f, 347, 8, fills8,    "",       "Even sparser, tom fill into the switch." },
+    { "Heavy Halftime",      8, 0.62f, 0.24f, 0.15f, 457, 8, fills4,    "",       "More hats and ghosts.", 2 },
 
-    { "Bounce",              9, 0.75f, 0.30f, 0.20f, 197, 8, fillsAuto, "",       "The offbeat bounce hat and snare rolls." },
-    { "Hard Rolls",          9, 0.85f, 0.45f, 0.30f, 331, 8, fills4,    "",       "A roll every 4 bars." },
-    { "Hoover Era",          9, 0.65f, 0.30f, 0.20f, 433, 4, fillsAuto, "",       "Straight, hard, simple." },
+    { "Pumping Classic",     9, 0.58f, 0.12f, 0.06f, 197, 8, fillsAuto, "",       "Offbeat hats, driving claps, a roll into bar 1.", 3 },
+    { "Hard Rolls",          9, 0.68f, 0.18f, 0.09f, 331, 8, fills4,    "",       "A snare roll every 4 bars.", 3 },
+    { "Hoover Era",          9, 0.48f, 0.12f, 0.06f, 433, 4, fillsAuto, "",       "Straight, hard, simple." },
+    { "Tidy Trax",           9, 0.63f, 0.16f, 0.09f, 709, 8, fills8,    "",       "Rolling hats, tom fill into the drop.", 3 },
 
-    { "Clave Groove",        10, 0.72f, 0.35f, 0.25f, 211, 8, fillsAuto, "conga",  "Clave on the rim, congas answering." },
-    { "Shaker Drive",        10, 0.82f, 0.45f, 0.35f, 337, 8, fillsAuto, "shaker", "Driving shaker 16ths." },
-    { "Tribal",              10, 0.88f, 0.55f, 0.40f, 449, 8, fills4,    "",       "Toms and congas all over it." },
+    { "Donk",               14, 0.58f, 0.12f, 0.06f, 719, 8, fillsAuto, "",       "The donk on every offbeat, bouncy 4x4.", 3 },
+    { "Rave Bounce",        14, 0.71f, 0.18f, 0.10f, 727, 8, fills4,    "",       "Busier percussion, rave rolls every 4 bars.", 3 },
+    { "Scouse House",       14, 0.53f, 0.14f, 0.07f, 733, 8, fills8,    "",       "Bounce with a big roll at bar 8.", 3 },
 
-    { "Disco Floor",         11, 0.75f, 0.30f, 0.20f, 223, 8, fillsAuto, "",       "Open-hat tss and a tom fill into bar 1." },
-    { "Slow Jam",            11, 0.55f, 0.30f, 0.20f, 347, 4, fillsAuto, "",       "Laid back, fewer hats." },
-    { "Garage House",        13, 0.72f, 0.35f, 0.30f, 601, 8, fillsAuto, "",       "Heavy-swung hats over a 4x4, clap ghosts.", 1 },
-    { "Late 90s Shuffle",    13, 0.82f, 0.45f, 0.35f, 613, 8, fills4,    "garage", "Busier, fills every 4." },
-    { "Boogie",              11, 0.85f, 0.40f, 0.30f, 457, 8, fills4,    "",       "Busy shaker, fills every 4." },
+    { "Hard Trance Build",  15, 0.55f, 0.12f, 0.06f, 739, 8, fillsAuto, "",       "Crash on the 1, a snare-roll build into each phrase.", 3 },
+    { "Hard Dance Drive",   15, 0.68f, 0.16f, 0.09f, 743, 8, fills4,    "",       "Driving, a build every 4 bars.", 3 },
+    { "Euphoric",           15, 0.62f, 0.10f, 0.04f, 751, 8, fills8,    "",       "Lighter hats, one long build at bar 8.", 1 },
+
+    { "Clave Groove",        10, 0.55f, 0.14f, 0.07f, 211, 8, fillsAuto, "conga",  "Clave on the rim, congas answering." },
+    { "Shaker Drive",        10, 0.65f, 0.18f, 0.10f, 337, 8, fillsAuto, "shaker", "Driving shaker 16ths." },
+    { "Tribal",              10, 0.71f, 0.22f, 0.12f, 449, 8, fills4,    "",       "Toms and congas all over it." },
+
+    { "Disco Floor",         11, 0.58f, 0.12f, 0.06f, 223, 8, fillsAuto, "",       "Open-hat tss and a tom fill into bar 1." },
+    { "Slow Jam",            11, 0.38f, 0.12f, 0.06f, 347, 4, fillsAuto, "",       "Laid back, fewer hats." },
+    { "Garage House",        13, 0.55f, 0.14f, 0.09f, 601, 8, fillsAuto, "",       "Heavy-swung hats over a 4x4, clap ghosts.", 1 },
+    { "Late 90s Shuffle",    13, 0.65f, 0.18f, 0.10f, 613, 8, fills4,    "garage", "Busier, fills every 4." },
+    { "Boogie",              11, 0.68f, 0.16f, 0.09f, 457, 8, fills4,    "",       "Busy shaker, fills every 4." },
 };
 }
 

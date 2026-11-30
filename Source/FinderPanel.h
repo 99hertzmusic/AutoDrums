@@ -5,6 +5,7 @@
 #include "PluginProcessor.h"
 
 class FinderPanel : public juce::Component,
+                    public juce::SettableTooltipClient,
                     public juce::ListBoxModel,
                     private juce::ChangeListener,
                     private juce::KeyListener,
@@ -21,11 +22,19 @@ public:
     void selectPath (const juce::String& path);   // tests / snapshots
     int numRows() const { return (int) rows.size(); }
     void selectRow (int row);
+    // the folder view: opens blank; click folder tabs (or ALL) to see sounds, CLEAR = blank again
+    void showAll() { view = juce::StringArray { allFolders }; rebuild(); }
+    void clearView() { view.clear(); rebuild(); }
+    bool blank() const { return view.isEmpty(); }
+    void setViewForTests (const juce::StringArray& v) { view = v; rebuild(); }
+    void similarTo_clearForTests() { similarTo.clear(); }
 
     std::function<void (const juce::String& reason)> onLocked;
     std::function<void()> onSampleLoaded;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;   // the empty-list message sits on top of the list
+    void mouseMove (const juce::MouseEvent&) override;
     void resized() override;
 
     // ListBoxModel
@@ -48,6 +57,17 @@ private:
     bool tryAddFolder (const juce::File& dir);
     juce::String statusText() const;
     juce::Rectangle<int> chipBounds (int c) const;
+    // the folder bar: ALL + one tab per folder you added (+ any pack you narrowed to)
+    bool inView (const df::Snapshot&, int idx) const;
+    void layoutFolderTabs();
+    void clickFolderTab (int tab, const juce::MouseEvent&);
+    void openPackMenu (int tab);
+    struct FolderTab { juce::String path, label; bool on = false, pack = false; juce::Rectangle<int> r; };
+    std::vector<FolderTab> folderTabs;
+    juce::StringArray view;                         // empty = blank; allFolders = everything
+    static constexpr const char* allFolders = "@all";
+    juce::TextButton clearButton { "CLEAR" };
+    juce::Rectangle<int> folderArea;
     void mouseUp (const juce::MouseEvent&) override;
     bool unlocked() const { return proc.unlocked.load(); }
 

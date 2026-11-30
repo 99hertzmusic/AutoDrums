@@ -270,9 +270,16 @@ void LaneGrid::paint (juce::Graphics& g)
                         g.fillRoundedRectangle (c.reduced (1.0f), 2.5f);
                     }
                     else
-                    {   // ghosts / quiet hits: a dimmer version of the lane colour
-                        g.setColour (col.withMultipliedBrightness (0.45f + 0.55f * st.velocity).withAlpha (0.55f + 0.45f * st.velocity));
+                    {   // full colour, unless you turned this hit's velocity down (Alt-drag)
+                        const float v = st.userVel ? st.velocity : 1.0f;
+                        g.setColour (col.withMultipliedBrightness (0.35f + 0.65f * v).withAlpha (0.45f + 0.55f * v));
                         g.fillRoundedRectangle (c.reduced (2.0f), 2.5f);
+                        if (r == velRow && s == velStep)
+                        {
+                            g.setColour (Pal::silk);
+                            g.setFont (Fonts::silkBold (10.0f, 0.0f));
+                            g.drawText (juce::String (juce::roundToInt (st.velocity * 127.0f)), c, juce::Justification::centred);
+                        }
                     }
                 }
                 g.setColour (juce::Colours::black.withAlpha (0.6f));
@@ -306,7 +313,7 @@ void LaneGrid::paint (juce::Graphics& g)
         g.fillEllipse (row.getX() + 9.0f, row.getCentreY() - 3.5f, 7.0f, 7.0f);
         g.setFont (Fonts::silkSemi (rowH > 30 ? 20.0f : 14.0f, 0.12f));
         g.setColour (locked ? Pal::silkLo : (sel ? lc.brighter (0.25f) : lc.interpolatedWith (Pal::silk, 0.45f)));
-        g.drawFittedText (AutoDrumsAudioProcessor::laneName (lane).toUpperCase(), row.withTrimmedLeft (24.0f).withWidth (rowH > 30 ? 96.0f : 84.0f).toNearestInt(),
+        g.drawFittedText (p.laneTitle (lane).toUpperCase(), row.withTrimmedLeft (24.0f).withWidth (rowH > 30 ? 96.0f : 84.0f).toNearestInt(),
                           juce::Justification::centredLeft, 1, 0.7f);
         if (locked) padlock (g, { row.getX() + 100.0f, row.getY() + 5.0f, 9.0f, 11.0f }, Pal::silkLo);
         auto key = [&] (const char* t, float x, bool on, juce::Colour col)
@@ -359,6 +366,13 @@ void LaneGrid::mouseDown (const juce::MouseEvent& e)
     if (step < 0 || step >= bars * DrumEngine::stepsPerBar) return;
     if (p.laneLocked (lane)) { ed.openPro ("RIM, SHAKER AND TOM ARE IN THE UPGRADE"); return; }
     if (lane != ed.getSelectedLane()) ed.selectLane (lane);
+    if ((e.mods.isAltDown() || e.mods.isPopupMenu()) && p.getStep (lane, step).active)
+    {   // velocity: drag up = louder, down = quieter
+        velRow = r; velStep = step; velStart = p.getStep (lane, step).velocity;
+        repaint();
+        return;
+    }
+    if (e.mods.isPopupMenu()) return;
     paintRow = r;
     paintValue = ! p.getStep (lane, step).active;
     p.setStep (lane, step, paintValue);
@@ -367,11 +381,56 @@ void LaneGrid::mouseDown (const juce::MouseEvent& e)
 
 void LaneGrid::mouseDrag (const juce::MouseEvent& e)
 {
+    if (velRow >= 0)
+    {
+        ed.proc.setStepVelocity (lanes[(size_t) velRow], velStep, velStart - (float) e.getDistanceFromDragStartY() / 120.0f);
+        repaint();
+        return;
+    }
     if (paintRow < 0 || e.x < nameW) return;
     const int step = (int) ((e.x - nameW + scrollX) / cellW);
     if (step < 0 || step >= bars * DrumEngine::stepsPerBar) return;
     ed.proc.setStep (lanes[(size_t) paintRow], step, paintValue);
     repaint();
+}
+
+void LaneGrid::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    const int r = rowAt (e.y);
+    if (r < 0) return;
+    const float right = (float) nameW - 6.0f;
+    if (e.x >= 22 && e.x < right - 72) { renameLane (r); return; }
+}
+
+void LaneGrid::renameLane (int r)
+{
+    if (r < 0 || r >= (int) lanes.size()) return;
+    const auto lane = lanes[(size_t) r];
+    nameEditor = std::make_unique<juce::TextEditor>();
+    auto* t = nameEditor.get();
+    t->setFont (Fonts::silkSemi (rowH > 30 ? 18.0f : 13.0f, 0.06f));
+    t->setColour (juce::TextEditor::backgroundColourId, Pal::screen);
+    t->setColour (juce::TextEditor::textColourId, Pal::accent);
+    t->setColour (juce::TextEditor::outlineColourId, Pal::accent);
+    t->setColour (juce::TextEditor::focusedOutlineColourId, Pal::accent);
+    t->setIndents (4, 2);
+    t->setInputRestrictions (24);
+    t->setText (ed.proc.laneTitle (lane), false);
+    t->setTextToShowWhenEmpty (AutoDrumsAudioProcessor::laneName (lane) + " (empty = default name)", Pal::silkLo);
+    t->setBounds (22, headerH + r * rowH + 3, nameW - 6 - 22 - 74, rowH - 6);
+    addAndMakeVisible (t);
+    t->selectAll();
+    t->grabKeyboardFocus();
+    juce::Component::SafePointer<LaneGrid> safe (this);
+    auto finish = [safe, lane] (bool keep)
+    {
+        if (safe == nullptr || safe->nameEditor == nullptr) return;
+        if (keep) safe->ed.proc.setLaneTitle (lane, safe->nameEditor->getText());
+        juce::MessageManager::callAsync ([safe] { if (safe != nullptr) { safe->nameEditor.reset(); safe->ed.repaint(); } });
+    };
+    t->onReturnKey = [finish] { finish (true); };
+    t->onFocusLost = [finish] { finish (true); };
+    t->onEscapeKey = [finish] { finish (false); };
 }
 
 void LaneGrid::itemDropped (const SourceDetails& d)
@@ -407,6 +466,7 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
 {
     laf.reset (new HardwareLookAndFeel());
     setLookAndFeel (laf.get());
+    proc.library->start();   // DRUM FINDER reads your folders only once you open the plugin window
     auto& apvts = proc.getApvts();
 
     runAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "generator", runButton);
@@ -431,13 +491,29 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     prevStyle.setTooltip ("Previous style"); nextStyle.setTooltip ("Next style");
     styleScreen.setTooltip ("Pick a style (resets the pattern to its starting groove; UNDO brings yours back)");
     styleScreen.onClick = [this] { openStyleMenu(); };
-    fillsButton.setTooltip ("FILLS: off, every 4 bars, every 8 bars, or AUTO (bar 4 small, bar 8 big). Press RANDOM to hear it.");
+    fillsButton.setTooltip ("FILLS: click = add a fill, or a new one if there is one (your pattern stays). Right-click: every 4 bars, every 8, AUTO or off.");
     fillsButton.onClick = [this]
     {
         auto* prm = proc.getApvts().getParameter ("fills");
-        const int f = ((int) std::lround (proc.getApvts().getRawParameterValue ("fills")->load()) + 1) % styles::numFillModes;
-        prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 ((float) f)); prm->endChangeGesture();
-        proc.applyCurrentStylePattern();
+        const int old = (int) std::lround (proc.getApvts().getRawParameterValue ("fills")->load());
+        auto setMode = [this, prm, old] (int f, bool newFill)
+        {
+            if (f != old) { prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 ((float) f)); prm->endChangeGesture(); }
+            proc.applyFills (old, newFill);
+            laneChanged();
+        };
+        if (juce::ModifierKeys::currentModifiers.isPopupMenu())
+        {
+            juce::PopupMenu m;
+            for (int f = 0; f < styles::numFillModes; ++f) m.addItem (100 + f, f == styles::fillsOff ? juce::String ("No fills") : juce::String (styles::fillsName (f)), true, f == old);
+            juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fillsButton), [safe, setMode] (int r)
+            {
+                if (safe != nullptr && r >= 100) setMode (r - 100, r - 100 != styles::fillsOff);
+            });
+            return;
+        }
+        setMode (old == styles::fillsOff ? (int) styles::fillsAuto : old, true);   // add a fill / a new fill
         laneChanged();
     };
     presetsButton.setTooltip ("Starting points for every style. The dice vary them.");
@@ -609,7 +685,7 @@ void AutoDrumsAudioProcessorEditor::refreshLanes()
     layoutGrid();
     const int gw = grid.getWidth();
     const float avail = (float) (gw - LaneGrid::nameW - 4);
-    grid.cellW = juce::jmax (17.0f, avail / (float) (juce::jmin (bigView ? 1 : 2, grid.bars) * DrumEngine::stepsPerBar));
+    grid.cellW = juce::jmax (17.0f, avail / (float) DrumEngine::stepsPerBar);   // always the 1-bar zoom; more bars scroll (Sam, 30 Nov)
     if (bigView) grid.rowH = juce::jlimit (25, 52, (grid.getHeight() - LaneGrid::headerH - 4) / juce::jmax (1, (int) grid.lanes.size()));
     else grid.rowH = 25;
     const int contentW = grid.contentWidth();
@@ -877,9 +953,9 @@ void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
     const auto lane = selectedLane;
     g.setFont (Fonts::silkBold (20.0f, 0.14f));
     g.setColour (Pal::silk);
-    g.drawText (AutoDrumsAudioProcessor::laneName (lane).toUpperCase(), infoArea.getX(), infoArea.getY(), 220, 24, juce::Justification::centredLeft);
+    g.drawText (proc.laneTitle (lane).toUpperCase(), infoArea.getX(), infoArea.getY(), 220, 24, juce::Justification::centredLeft);
     if (proc.laneLocked (lane))
-        padlock (g, { (float) infoArea.getX() + textWidth (Fonts::silkBold (20.0f, 0.14f), AutoDrumsAudioProcessor::laneName (lane).toUpperCase()) + 8.0f, (float) infoArea.getY() + 5.0f, 10.0f, 13.0f }, Pal::silkLo);
+        padlock (g, { (float) infoArea.getX() + textWidth (Fonts::silkBold (20.0f, 0.14f), proc.laneTitle (lane).toUpperCase()) + 8.0f, (float) infoArea.getY() + 5.0f, 10.0f, 13.0f }, Pal::silkLo);
     g.setFont (Fonts::led (13.0f, 0.02f));
     g.setColour (Pal::accent);
     g.drawFittedText (proc.getLoadedSampleName (lane), juce::Rectangle<int> (infoArea.getX(), infoArea.getY() + 26, 226, 18), juce::Justification::centredLeft, 1, 0.75f);

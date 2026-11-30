@@ -34,6 +34,7 @@ struct SequencerStep
 {
     bool active = false;
     float velocity = 0.0f;
+    bool userVel = false;   // you changed this hit's velocity (only then is it drawn faded)
 };
 
 class DrumEngine
@@ -388,6 +389,17 @@ public:
         auto& s = pattern[(size_t) lane][(size_t) step];
         s.active = active;
         s.velocity = active ? juce::jlimit (0.0f, 1.0f, velocity) : 0.0f;
+        s.userVel = false;
+    }
+
+    // velocity you set by hand (Alt-drag on a hit): marks the hit so the grid shows it
+    void setStepVelocity (DrumLane lane, int step, float velocity, bool byUser = true)
+    {
+        if (step < 0 || step >= maxSteps) return;
+        auto& s = pattern[(size_t) lane][(size_t) step];
+        if (! s.active) return;
+        s.velocity = juce::jlimit (0.05f, 1.0f, velocity);
+        s.userVel = byUser;
     }
 
     SequencerStep getStep (DrumLane lane, int step) const
@@ -549,6 +561,8 @@ public:
         juce::String key;
         const juce::AudioBuffer<float>& buf() const { static const juce::AudioBuffer<float> none; return data != nullptr ? *data : none; }
     };
+
+    SampleSlot getSlot (DrumLane lane) const { return sampleSlots[(size_t) lane]; }   // shares the audio (for UNDO)
 
     static bool decodeFile (juce::AudioFormatReader* reader, const juce::File& file, SampleSlot& slot, double maxSeconds = 12.0)
     {

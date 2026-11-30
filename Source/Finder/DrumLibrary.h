@@ -55,6 +55,10 @@ public:
 
     // ── Indexing ────────────────────────────────────────────────────────────
     void rescan();
+    // Starts DRUM FINDER (thread + first read of your folders). Nothing touches your sample folders until this
+    // is called: from the plugin window opening or a DRUM FINDER action, never while a host only validates the
+    // plugin (Logic's hidden AU check hung on folder access, 29 Nov 2026). Safe to call any number of times.
+    void start();
     void cancelScan();
     struct Status
     {
@@ -111,7 +115,7 @@ private:
     bool cacheLoaded = false;
     juce::File testDir;
 
-    std::atomic<bool> scanning { false }, loaded { false }, cancel { false }, again { false };
+    std::atomic<bool> scanning { false }, loaded { false }, cancel { false }, again { false }, started { false };
     std::atomic<int> found { 0 }, analysed { 0 }, toAnalyse { 0 }, sounds { 0 };
     std::atomic<double> lastSeconds { 0.0 };
 

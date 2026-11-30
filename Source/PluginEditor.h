@@ -74,7 +74,9 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override { paintRow = -1; }
+    void mouseUp (const juce::MouseEvent&) override { paintRow = -1; velRow = -1; velStep = -1; repaint(); }
+    void mouseDoubleClick (const juce::MouseEvent&) override;   // on a lane name: rename it
+    void renameLane (int row);
     bool isInterestedInDragSource (const SourceDetails& d) override { return d.description.toString().startsWith ("adfile:"); }
     void itemDragEnter (const SourceDetails& d) override { dropRow = rowAt (d.localPosition.y); repaint(); }
     void itemDragMove (const SourceDetails& d) override { if (rowAt (d.localPosition.y) != dropRow) { dropRow = rowAt (d.localPosition.y); repaint(); } }
@@ -96,6 +98,9 @@ private:
     AutoDrumsAudioProcessorEditor& ed;
     int paintRow = -1, dropRow = -1;
     bool paintValue = false;
+    int velRow = -1, velStep = -1;          // Alt-drag (or right-drag) on a hit: its velocity
+    float velStart = 1.0f;
+    std::unique_ptr<juce::TextEditor> nameEditor;
 };
 
 // A key you can click (saves to the Desktop) or drag straight into the DAW.

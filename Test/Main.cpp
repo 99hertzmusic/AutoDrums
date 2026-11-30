@@ -406,6 +406,10 @@ static void stress (const juce::File& outDir)
     }
     {
         df::DrumLibrary lib;   // a new session: everything from the cache
+        juce::Thread::sleep (300);
+        // A host that only validates the plugin (Logic's hidden AU check) must never make it read sample folders.
+        check (! lib.status().scanning && lib.status().sounds == 0, "a new DRUM FINDER reads no folders until it is opened");
+        lib.start();           // what opening the plugin window does
         lib.waitUntilIdle (120000);
         const auto st = lib.status();
         line ("- Re-open with nothing changed: " + juce::String (st.lastScanSeconds, 2) + " s (walk + cache, " + juce::String (st.toAnalyse) + " decoded)");
@@ -611,6 +615,8 @@ static void engineTests()
         auto laneBits = [&] (DrumLane l) { juce::String b; for (int s2 = 0; s2 < DrumEngine::maxSteps; ++s2) b << (p.getStep (l, s2).active ? "1" : "0"); return b; };
         setUnlocked (p, true);
         p.getApvts().getParameter ("bars")->setValueNotifyingHost (1.0f);   // 8 bars
+        for (auto [id, v] : { std::pair<const char*, float> { "variation", 0.25f }, { "density", 0.72f } })   // (these tests were written for the old, busier defaults)
+            p.getApvts().getParameter (id)->setValueNotifyingHost (p.getApvts().getParameter (id)->convertTo0to1 (v));
         int stylesOk = 0;
         for (int st = 0; st < styles::numStyles(); ++st)
         {
@@ -725,6 +731,8 @@ static void engineTests()
         // jungle family
         {
             setUnlocked (p, true);
+            for (auto [id, v] : { std::pair<const char*, float> { "density", 0.75f }, { "amount", 0.35f } })   // (the knobs, not the last preset's)
+                p.getApvts().getParameter (id)->setValueNotifyingHost (p.getApvts().getParameter (id)->convertTo0to1 (v));
             p.setStyleIndex (6);
             const bool rollers = p.getStep (DrumLane::snare, 4).active && p.getStep (DrumLane::snare, 12).active && p.getStep (DrumLane::kick, 0).active;
             int ghosts = 0; float ghostVel = 0;
@@ -847,6 +855,149 @@ static void save (juce::Component& c, const juce::File& f, juce::Rectangle<int> 
 }
 static void pump (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
 
+
+// 30 Nov: Sam hears a harsh noise when pressing FILLS; SHUFFLE KIT must not change the pattern
+static void diagTests (const juce::File& outDir)
+{
+    std::printf ("\n== FILLS noise / SHUFFLE KIT pattern ==\n");
+    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrumsTest-diag");
+    tmp.deleteRecursively();
+    setenv ("AUTODRUMS_DATA_DIR", tmp.getFullPathName().toRawUTF8(), 1);
+    FakeHead head;
+    AutoDrumsAudioProcessor p;
+    p.setPlayHead (&head);
+    p.prepareToPlay (44100.0, 512);
+    setUnlocked (p, true);
+    for (auto d : ownKits()) p.library->addFolder (d);
+    p.library->waitUntilIdle (300000);
+
+    auto steps = [&] { juce::String s; for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = 0; i < 128; ++i) { auto st = p.getStep ((DrumLane) l, i); s << (st.active ? juce::String (juce::roundToInt (st.velocity * 99)) : juce::String ("-")) << ","; } return s; };
+    juce::Random rng (3);
+    p.randomizeMovementPattern();
+    const auto before = steps();
+    p.shuffleKit (rng);
+    const auto after = steps();
+    int diff = 0; { juce::StringArray a, b; a.addTokens (before, ",", ""); b.addTokens (after, ",", ""); for (int i = 0; i < a.size(); ++i) if (a[i] != b[i]) ++diff; }
+    check (diff == 0, "SHUFFLE KIT leaves the pattern alone (" + juce::String (diff) + " steps changed)");
+
+    // FILLS: adds a fill / a new fill; bars without a fill keep your pattern exactly
+    {
+        auto barSteps = [&] (int bar) { juce::String s; for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = bar * 16; i < bar * 16 + 16; ++i) { auto st = p.getStep ((DrumLane) l, i); if ((DrumLane) l == DrumLane::crash && i % 16 == 0) continue; s << (st.active ? "x" : "."); } return s; };   // (the crash after a fill belongs to the fill)
+        p.getApvts().getParameter ("bars")->setValueNotifyingHost (p.getApvts().getParameter ("bars")->convertTo0to1 (3));   // 8 bars
+        p.getApvts().getParameter ("fills")->setValueNotifyingHost (p.getApvts().getParameter ("fills")->convertTo0to1 (0));
+        p.randomizeMovementPattern();
+        p.setStep (DrumLane::percussion, 18, ! p.getStep (DrumLane::percussion, 18).active);   // a hand edit in bar 2
+        juce::StringArray before; for (int b = 0; b < 8; ++b) before.add (barSteps (b));
+        p.getApvts().getParameter ("fills")->setValueNotifyingHost (p.getApvts().getParameter ("fills")->convertTo0to1 (styles::fillsAuto));
+        p.applyFills (styles::fillsOff, true);
+        juce::StringArray f1; for (int b = 0; b < 8; ++b) f1.add (barSteps (b));
+        bool keptOthers = true; for (int b : { 0, 1, 2, 4, 5, 6 }) keptOthers = keptOthers && f1[b] == before[b];
+        check (keptOthers, "FILLS keeps every bar that isn't a fill (and your hand edit)");
+        check (f1[7] != before[7], "FILLS adds a fill in bar 8");
+        p.applyFills (styles::fillsAuto, true);
+        juce::StringArray f2; for (int b = 0; b < 8; ++b) f2.add (barSteps (b));
+        check (f2[7] != f1[7] || f2[3] != f1[3], "pressing FILLS again gives a different fill");
+        keptOthers = true; for (int b : { 0, 1, 2, 4, 5, 6 }) keptOthers = keptOthers && f2[b] == before[b];
+        check (keptOthers, "...and still keeps the rest");
+    }
+    // FILLS while playing: look for clicks (sample jumps) and peaks vs the same audio without the press
+    auto stats = [] (const juce::AudioBuffer<float>& b, int from, int to, float& peak, float& jump)
+    {
+        peak = 0; jump = 0;
+        for (int c = 0; c < b.getNumChannels(); ++c)
+            for (int i = juce::jmax (1, from); i < juce::jmin (to, b.getNumSamples()); ++i)
+            {
+                const float v = b.getSample (c, i);
+                if (! std::isfinite (v)) { peak = 999; return; }
+                peak = juce::jmax (peak, std::abs (v));
+                jump = juce::jmax (jump, std::abs (v - b.getSample (c, i - 1)));
+            }
+    };
+    auto base = render (p, head, 3.0);
+    float bp, bj; stats (base, 0, base.getNumSamples(), bp, bj);
+    juce::AudioBuffer<float> all (2, 44100 * 12); all.clear(); int pos = 0;
+    auto add = [&] (const juce::AudioBuffer<float>& b) { for (int c = 0; c < 2; ++c) all.copyFrom (c, pos, b, c, 0, juce::jmin (b.getNumSamples(), all.getNumSamples() - pos)); pos += b.getNumSamples(); };
+    add (base);
+    float worstP = 0, worstJ = 0;
+    for (int k = 0; k < 4; ++k)
+    {
+        auto* prm = p.getApvts().getParameter ("fills");
+        const int f = ((int) std::lround (p.getApvts().getRawParameterValue ("fills")->load()) + 1) % styles::numFillModes;
+        const int oldF = (int) std::lround (p.getApvts().getRawParameterValue ("fills")->load());
+        prm->setValueNotifyingHost (prm->convertTo0to1 ((float) f));
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        p.applyFills (oldF, true);
+        std::printf ("  info  FILLS press %d: pattern rebuilt in %.2f ms (one 512 block = 11.6 ms)\n", k, juce::Time::getMillisecondCounterHiRes() - t0);
+        auto b = render (p, head, 0.7 + 0.13 * k);
+        float pk, jp; stats (b, 0, 4410, pk, jp);   // the first 100 ms after the press
+        worstP = juce::jmax (worstP, pk); worstJ = juce::jmax (worstJ, jp);
+        add (b);
+    }
+    {
+        for (auto l : { DrumLane::kick, DrumLane::snare, DrumLane::clap, DrumLane::closedHat, DrumLane::openHat })
+            check (! p.getSamplePath (l).startsWith ("factory:"), "lane uses a DRUM FINDER sound (embedded on save)");
+        juce::MemoryBlock mb;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        p.getStateInformation (mb);
+        const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        std::printf ("  info  getStateInformation: %.1f ms, %d KB\n", ms, (int) (mb.getSize() / 1024));
+        // what the audio thread waits for while a host saves: how long the engine lock is held
+        std::atomic<bool> go { false }; double worst = 0;
+        std::thread saver ([&] { while (! go) {} juce::MemoryBlock m2; p.getStateInformation (m2); });
+        go = true;
+        for (int i = 0; i < 200; ++i)
+        {
+            const auto a0 = juce::Time::getMillisecondCounterHiRes();
+            juce::AudioBuffer<float> b (2, 512); juce::MidiBuffer mid;
+            p.processBlock (b, mid);
+            worst = juce::jmax (worst, juce::Time::getMillisecondCounterHiRes() - a0);
+        }
+        saver.join();
+        std::printf ("  info  slowest audio block while the host saves: %.2f ms (must stay well under 11.6)\n", worst);
+        check (worst < 5.0, "saving the song doesn't stall the audio");
+    }
+    std::printf ("  info  normal: peak %.3f jump %.3f | right after FILLS: peak %.3f jump %.3f\n", bp, bj, worstP, worstJ);
+    check (worstP <= juce::jmax (1.0f, bp * 1.3f) && worstJ <= juce::jmax (0.5f, bj * 1.5f), "no harsh noise when pressing FILLS");
+    juce::WavAudioFormat wav;
+    auto f = outDir.getChildFile ("fills-press.wav"); f.deleteFile();
+    if (auto os = f.createOutputStream())
+        if (auto w = std::unique_ptr<juce::AudioFormatWriter> (wav.createWriterFor (os.get(), 44100, 2, 24, {}, 0))) { os.release(); w->writeFromAudioSampleBuffer (all, 0, pos); }
+}
+
+
+static void presetDump()
+{
+    {
+        AutoDrumsAudioProcessor fresh;
+        fresh.prepareToPlay (44100.0, 512);
+        std::printf ("\n== a new instance (bars 1-2, 4, 8) ==\n");
+        const char* nm[] = { "kick","clap","snare","ohat","chat","crash","perc","x1","x2","x3","x4","rim","shkr","tom" };
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+        {
+            juce::String row; int n = 0;
+            for (int b : { 0, 1, 3, 7 }) { for (int s = 0; s < 16; ++s) { auto st = fresh.getStep ((DrumLane) l, b * 16 + s); row << (st.active ? "X" : "."); n += st.active; } row << " "; }
+            if (n > 0) std::printf ("  %-5s %s\n", nm[l], row.toRawUTF8());
+        }
+    }
+    AutoDrumsAudioProcessor p;
+    p.prepareToPlay (44100.0, 512);
+    setUnlocked (p, true);
+    const char* names[] = { "kick","clap","snare","ohat","chat","crash","perc","x1","x2","x3","x4","rim","shkr","tom" };
+    for (int i = 0; i < styles::numPresets(); ++i)
+    {
+        const auto& pr = styles::preset (i);
+        if (pr.style == 0) continue;
+        p.applyPreset (i);
+        std::printf ("\n== %s (dens %.2f amt %.2f var %.2f) bars 1-2, 4, 8 ==\n", pr.name, pr.density, pr.amount, pr.variation);
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+        {
+            juce::String row; int n = 0;
+            for (int b : { 0, 1 }) { for (int s = 0; s < 16; ++s) { auto st = p.getStep ((DrumLane) l, b * 16 + s); row << (st.active ? (st.velocity > 0.6f ? "X" : "x") : "."); n += st.active; } row << " "; }
+            if (n > 0) std::printf ("  %-5s %s\n", names[l], row.toRawUTF8());
+        }
+    }
+}
+
 static void snapshots (const juce::File& outDir)
 {
     std::printf ("\n== UI snapshots ==\n");
@@ -864,7 +1015,7 @@ static void snapshots (const juce::File& outDir)
         std::unique_ptr<AutoDrumsAudioProcessorEditor> ed (dynamic_cast<AutoDrumsAudioProcessorEditor*> (p.createEditor()));
         pump (300);
         ed->selectLane (DrumLane::kick);
-        ed->finder.refresh();
+        ed->finder.showAll();
         ed->finder.selectRow (2);
         render (p, head, 1.3);
         pump (200);
@@ -883,7 +1034,7 @@ static void snapshots (const juce::File& outDir)
         p.shuffleKit (rng);
         ed->laneChanged();
         ed->selectLane (DrumLane::rim);
-        ed->finder.refresh();
+        ed->finder.showAll();
         ed->finder.selectRow (1);
         render (p, head, 0.7);
         pump (200);
@@ -893,6 +1044,57 @@ static void snapshots (const juce::File& outDir)
         pump (200);
         save (*ed, outDir.getChildFile ("4 SIMILAR results.png"), ed->finder.getBounds().expanded (8));
         save (*ed, outDir.getChildFile ("4b SIMILAR in the full view.png"));
+        // 30 Nov: folder view (opens blank, tabs, CLEAR), quiet hits only faded when you turn them down, renamed lanes
+        {
+            ed->finder.similarTo_clearForTests();
+            ed->finder.clearView();
+            check (ed->finder.numRows() == 0, "DRUM FINDER opens blank");
+            ed->finder.showAll();
+            const int all = ed->finder.numRows();
+            check (all > 0, "ALL shows sounds");
+            const auto folders = p.library->folders();
+            if (folders.size() > 0)
+            {
+                ed->finder.setViewForTests ({ folders[0] });
+                check (ed->finder.numRows() > 0 && ed->finder.numRows() <= all, "one folder shows only its sounds");
+            }
+            pump (100);
+            save (*ed, outDir.getChildFile ("7 DRUM FINDER one folder.png"), ed->finder.getBounds().expanded (8));
+            ed->finder.clearView();
+            pump (50);
+            save (*ed, outDir.getChildFile ("7b DRUM FINDER blank.png"), ed->finder.getBounds().expanded (8));
+            ed->finder.showAll();
+
+            int hit = -1;
+            for (int s = 0; s < 16; ++s) if (p.getStep (DrumLane::kick, s).active) { hit = s; break; }
+            check (hit >= 0, "kick has a hit to turn down");
+            p.setStepVelocity (DrumLane::kick, hit, 0.3f);
+            p.setLaneTitle (DrumLane::kick, "808 Kick");
+            ed->laneChanged();
+            pump (100);
+            save (*ed, outDir.getChildFile ("8 renamed lane + quiet hit.png"));
+            juce::MemoryBlock mb;
+            p.getStateInformation (mb);
+            AutoDrumsAudioProcessor q;
+            q.setStateInformation (mb.getData(), (int) mb.getSize());
+            check (q.laneTitle (DrumLane::kick) == "808 Kick", "lane name saved with the song");
+            check (q.getStep (DrumLane::kick, hit).userVel && std::abs (q.getStep (DrumLane::kick, hit).velocity - 0.3f) < 0.01f, "turned-down hit saved with the song");
+            check (! q.getStep (DrumLane::snare, 4).userVel, "generated hits not marked");
+            p.setLaneTitle (DrumLane::kick, "");
+            check (p.laneTitle (DrumLane::kick) == AutoDrumsAudioProcessor::laneName (DrumLane::kick), "empty name = default");
+
+            // SHUFFLE KIT, then UNDO = the kit you had (with your hand-picked sound), REDO = the shuffled one
+            juce::Random r2 (5);
+            const auto snaps = p.library->snapshot();
+            const auto sn = p.library->list (*snaps, df::snare, true, "", df::DrumLibrary::all);
+            if (sn.size() > 2) p.loadSample (DrumLane::snare, juce::File (snaps->entries[(size_t) sn[2]].path));   // picked by hand, no history
+            const auto mine = p.getSamplePath (DrumLane::snare), myHat = p.getSamplePath (DrumLane::closedHat);
+            p.shuffleKit (r2);
+            const auto shuffled = p.getSamplePath (DrumLane::snare);
+            check (shuffled != mine || p.getSamplePath (DrumLane::closedHat) != myHat, "SHUFFLE KIT changed the kit");
+            check (p.undo() && p.getSamplePath (DrumLane::snare) == mine && p.getSamplePath (DrumLane::closedHat) == myHat, "UNDO after SHUFFLE KIT brings the kit back");
+            check (p.redo() && p.getSamplePath (DrumLane::snare) == shuffled, "REDO brings the shuffled kit back");
+        }
         int jp = -1; for (int i = 0; i < styles::numPresets(); ++i) if (styles::preset (i).kit == 2) { jp = i; break; }
         p.applyPreset (jp);
         ed->laneChanged();
@@ -937,6 +1139,7 @@ static void demo (const juce::File& outDir)
     p.library->waitUntilIdle (300000);
     std::unique_ptr<AutoDrumsAudioProcessorEditor> ed (dynamic_cast<AutoDrumsAudioProcessorEditor*> (p.createEditor()));
     pump (300);
+    ed->finder.showAll();
 
     const double barSec = 4.0 * 60.0 / head.bpm;
     const int totalBars = (int) std::ceil (60.0 / barSec);
@@ -1340,14 +1543,29 @@ static void videoGenreBuild (const juce::File& outDir)
 
     using D = DrumLane;
     const D order[] { D::kick, D::clap, D::snare, D::closedHat, D::openHat, D::rim, D::shaker, D::percussion, D::tom, D::crash };
+    // Optional kit: AD_KIT="kick=/path.wav;snare=/path.wav;closedHat=...;openHat=..." and AD_LEVELS="kick=0;closedHat=-8"
+    // (dB per lane). Used to rebuild a video with its original samples (Sam 28 Nov: the Jungle Rollers one-shots).
+    auto laneByName = [&] (const juce::String& n) -> int
+    {
+        const char* names[] { "kick", "clap", "snare", "closedHat", "openHat", "rim", "shaker", "percussion", "tom", "crash" };
+        for (int i = 0; i < 10; ++i) if (n.trim().equalsIgnoreCase (names[i])) return (int) order[i];
+        return -1;
+    };
+    for (auto& kv : juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("AD_KIT", {}), ";", ""))
+        if (const int l = laneByName (kv.upToFirstOccurrenceOf ("=", false, false)); l >= 0)
+            check (p.loadSample ((DrumLane) l, juce::File (kv.fromFirstOccurrenceOf ("=", false, false).trim())), tag + ": kit " + kv);
+    for (auto& kv : juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("AD_LEVELS", {}), ";", ""))
+        if (const int l = laneByName (kv.upToFirstOccurrenceOf ("=", false, false)); l >= 0)
+            p.setLaneLevel ((DrumLane) l, kv.fromFirstOccurrenceOf ("=", false, false).getFloatValue());
     struct Hit { D lane; int step; float vel; };
     std::vector<Hit> all;
     for (auto lane : order)
         for (int s = 0; s < DrumEngine::maxSteps; ++s)
             if (auto st = e.getStep (lane, s); st.active) all.push_back ({ lane, s, st.velocity });
     // stages: each lane that plays in bar 1, in this order; snare splits into main hits and ghosts (< 0.5)
-    struct Stage { D lane; int ghost; juce::String name; };   // ghost: -1 any, 0 loud, 1 ghost
+    struct Stage { D lane; int ghost; juce::String name; };   // ghost: -1 any, 0 loud, 1 ghost, 2 = the percussion group
     std::vector<Stage> stages;
+    auto isGroup = [] (D l) { return l == D::rim || l == D::shaker || l == D::percussion || l == D::tom; };
     auto playsInBar1 = [&] (D lane, int ghost)
     {
         for (auto& h : all) if (h.lane == lane && h.step < 16 && (ghost < 0 || (h.vel < 0.5f) == (ghost == 1))) return true;
@@ -1361,12 +1579,22 @@ static void videoGenreBuild (const juce::File& outDir)
             if (playsInBar1 (lane, 0)) stages.push_back ({ lane, 0, "Snare" });
             if (playsInBar1 (lane, 1)) stages.push_back ({ lane, 1, "Ghost snare" });
         }
+        else if (isGroup (lane)) continue;      // rim / shaker / perc / tom join together below (shorter videos)
         else if (playsInBar1 (lane, -1)) stages.push_back ({ lane, -1, AutoDrumsAudioProcessor::laneName (lane) });
+    }
+    {
+        juce::StringArray members;
+        for (auto lane : { D::rim, D::shaker, D::percussion, D::tom }) if (playsInBar1 (lane, -1)) members.add (AutoDrumsAudioProcessor::laneName (lane));
+        if (! members.isEmpty()) stages.push_back ({ D::percussion, 2, members.joinIntoString (" + ") });   // ghost 2 = the group
     }
     auto stageOf = [&] (const Hit& h)
     {
         for (int i = 0; i < (int) stages.size(); ++i)
-            if (stages[(size_t) i].lane == h.lane && (stages[(size_t) i].ghost < 0 || (h.vel < 0.5f) == (stages[(size_t) i].ghost == 1))) return i;
+        {
+            const auto& st = stages[(size_t) i];
+            if (st.ghost == 2) { if (isGroup (h.lane)) return i; continue; }
+            if (st.lane == h.lane && (st.ghost < 0 || (h.vel < 0.5f) == (st.ghost == 1))) return i;
+        }
         return 999;
     };
     auto showStages = [&] (int upTo)
@@ -1468,6 +1696,8 @@ int main (int argc, char** argv)
     if (want ("engine")) engineTests();
     if (want ("licence")) licenceTests();
     if (want ("ui")) snapshots (outDir);
+    if (only.contains ("diag")) diagTests (outDir);
+    if (only.contains ("presets")) presetDump();
     if (want ("demo")) demo (outDir);
     if (only.contains ("genre")) videoGenreBuild (outDir);
     if (only.contains ("video")) { videoCapture (outDir, false, true); videoCapture (outDir, true, false); }

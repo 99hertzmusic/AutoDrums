@@ -52,6 +52,10 @@ public:
     // ── Lanes ───────────────────────────────────────────────────────────────
     static const std::vector<DrumLane>& displayLanes();     // the on-screen order
     static juce::String laneName (DrumLane lane);
+    // the name on screen: yours if you renamed the lane (double-click its name), else the default. Saved with the song.
+    juce::String laneTitle (DrumLane lane) const { auto n = customLaneNames[(size_t) lane]; return n.isNotEmpty() ? n : laneName (lane); }
+    void setLaneTitle (DrumLane lane, const juce::String& n) { customLaneNames[(size_t) lane] = n.trim().substring (0, 24); }
+    std::array<juce::String, DrumEngine::laneCount> customLaneNames;
     static int laneCategory (DrumLane lane);                 // the DRUM FINDER category a lane browses
     bool laneLocked (DrumLane lane) const { return isUpgradeLane (lane) && ! ad::gate::newLanes (unlocked.load()); }
 
@@ -86,8 +90,11 @@ public:
         if (engine.getStep (lane, step).active != on) engine.toggleStep (lane, step);
     }
     void toggleStep (DrumLane lane, int step) { const juce::ScopedLock l (engineLock); engine.toggleStep (lane, step); }
+    void setStepVelocity (DrumLane lane, int step, float v) { const juce::ScopedLock l (engineLock); engine.setStepVelocity (lane, step, v); }
     // ── Patterns: styles, RANDOM, MUTATE, the per-lane dice, HISTORY ───────
     void randomizeMovementPattern();               // RANDOM: a new roll of the style (locked lanes kept)
+    // FILLS: new fill bars (newFill = a different fill each press), the rest of your pattern kept
+    void applyFills (int oldFills, bool newFill);
     void applyCurrentStylePattern();               // the style's base pattern (same every time)
     void mutatePattern();                          // MUTATE: a few small edits
     void rollLane (DrumLane lane);                 // the lane's dice
@@ -102,7 +109,11 @@ public:
         juce::String label;
         int bars = 3, style = 0;
         std::vector<SequencerStep> steps;          // laneCount * maxSteps
+        std::vector<DrumEngine::SampleSlot> kit;   // each lane's sound (shared audio), so UNDO brings a kit back
     };
+    // Before a change (RANDOM, SHUFFLE KIT, ...): saves what you have now if it isn't already the latest history
+    // entry (hand-made edits, sounds picked in DRUM FINDER), so UNDO goes back to exactly that.
+    void checkpoint();
     PatternSnap capturePattern (const juce::String& label) const;
     void restorePattern (const PatternSnap&);
     void pushHistory (const juce::String& label);
@@ -168,6 +179,7 @@ private:
     mutable juce::CriticalSection engineLock;
     juce::AudioFormatManager formats;
     uint32_t randomSeed = 1;
+    uint32_t patternSeed = 1;   // the seed of the last whole-pattern roll (FILLS re-rolls only the fill bars with it)
     std::bitset<DrumEngine::laneCount> soloMask, muteMask, keepMask;
     std::atomic<double> lastKnownBpm { 130.0 };
 

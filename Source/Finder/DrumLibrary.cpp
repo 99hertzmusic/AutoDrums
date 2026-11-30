@@ -204,9 +204,12 @@ DrumLibrary::DrumLibrary() : juce::Thread ("AutoDrums DRUM FINDER")
 {
     juce::MessageManager::callAsync ([] {});   // make sure a message manager exists for change messages
     snap = std::make_shared<Snapshot>();
-    loadSettings();
-    startThread (juce::Thread::Priority::low);
-    rescan();
+    loadSettings();   // our own settings file in Application Support only; no sample folder is read here
+}
+
+void DrumLibrary::start()
+{
+    if (! started.load()) rescan();
 }
 
 DrumLibrary::~DrumLibrary()
@@ -236,6 +239,7 @@ void DrumLibrary::rescan()
 {
     again = true;
     cancel = scanning.load();   // a scan in progress stops and starts over with the new folders
+    if (! started.exchange (true)) startThread (juce::Thread::Priority::low);
     notify();
 }
 

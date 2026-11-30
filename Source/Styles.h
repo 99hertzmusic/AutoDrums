@@ -94,7 +94,8 @@ struct Preset
     int bars, fills;
     const char* kitSearch;    // DRUM FINDER search used to pick a matching kit (upgrade), "" = keep the kit
     const char* line;
-    int kit = 0;              // 0 = keep your sounds, 1 = the factory house kit, 2 = the built-in jungle kit (Video Game Jungle one-shots)
+    int kit = 0;              // 0 = keep your sounds, 1 = the factory house kit, 2 = the built-in jungle kit (Video Game Jungle one-shots),
+                              // 3 = the built-in hard kit (House Drums Vol 1 kick / clap / open hat + the hard house pack's "Plucky" donk on TOM)
 };
 int numPresets();
 const Preset& preset (int i);

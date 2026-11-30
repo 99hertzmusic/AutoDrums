@@ -1,5 +1,6 @@
 #include "FinderPanel.h"
 #include "UI/Look.h"
+#include <map>
 
 namespace
 {
@@ -78,6 +79,9 @@ FinderPanel::FinderPanel (AutoDrumsAudioProcessor& p) : proc (p)
                      &liveButton, &backButton, &suggest1, &suggest2 })
         addAndMakeVisible (b);
     backButton.setVisible (false);
+    addAndMakeVisible (clearButton);
+    clearButton.setTooltip ("Clear the folder view (pick folders above to see their sounds)");
+    clearButton.onClick = [this] { clearView(); };
     suggest1.setVisible (false);
     suggest2.setVisible (false);
 
@@ -201,11 +205,23 @@ void FinderPanel::rebuild()
     if (const int r = list.getSelectedRow(); r >= 0 && r < (int) rows.size() && snap != nullptr)
         if ((size_t) rows[(size_t) r] < snap->entries.size()) keepPath = snap->entries[(size_t) rows[(size_t) r]].path;
 
+    {
+        // forget folders you've since removed
+        const auto folders = proc.library->folders();
+        auto& v = view;
+        for (int i = v.size(); --i >= 0;)
+        {
+            bool keep = v[i] == allFolders || (v[i] == df::DrumLibrary::diskRoot && u && proc.library->diskScan());
+            for (auto& f : folders)
+                if (v[i] == f || v[i].startsWith (f + juce::File::getSeparatorString())) keep = true;
+            if (! keep) v.remove (i);
+        }
+    }
     rows.clear(); dists.clear();
     counts.fill (0);
     for (int c = 0; c < df::numCats; ++c)
         for (int i : snap->byCat[(size_t) c])
-            if (proc.library->allowed (*snap, i, u)) ++counts[(size_t) c];
+            if (proc.library->allowed (*snap, i, u) && (view.isEmpty() || inView (*snap, i))) ++counts[(size_t) c];
 
     if (similarTo.isNotEmpty() && ad::gate::similar (u))
     {
@@ -226,6 +242,8 @@ void FinderPanel::rebuild()
     {
         similarTo.clear();
         rows = proc.library->list (*snap, cat, u, search.getText(), filter);
+        if (filter == df::DrumLibrary::all && search.getText().trim().isEmpty() && view.isEmpty()) rows.clear();   // opens blank
+        else if (! view.isEmpty()) rows.erase (std::remove_if (rows.begin(), rows.end(), [this] (int i) { return ! inView (*snap, i); }), rows.end());
     }
     list.updateContent();
     {
@@ -269,7 +287,139 @@ void FinderPanel::rebuild()
     };
     setSuggest (suggest1, 0);
     setSuggest (suggest2, 1);
+    layoutFolderTabs();
     repaint();
+}
+
+bool FinderPanel::inView (const df::Snapshot& s, int idx) const
+{
+    const auto& v = view;
+    if (v.isEmpty() || v.contains (allFolders)) return true;
+    const auto& e = s.entries[(size_t) idx];
+    for (auto& f : v)
+    {
+        if (f == df::DrumLibrary::diskRoot)
+        {
+            if (e.root >= 0 && e.root < s.roots.size() && s.roots[e.root] == f) return true;
+        }
+        else if (e.path.startsWith (f + juce::File::getSeparatorString())) return true;
+    }
+    return false;
+}
+
+void FinderPanel::layoutFolderTabs()
+{
+    folderTabs.clear();
+    const bool u = unlocked();
+    const auto& v = view;
+    const auto sep = juce::File::getSeparatorString();
+    folderTabs.push_back ({ allFolders, "ALL", v.contains (allFolders), false, {} });
+    auto folders = proc.library->folders();
+    if (folders.size() > ad::gate::folderLimit (u)) folders.removeRange (ad::gate::folderLimit (u), folders.size());
+    if (u && proc.library->diskScan()) folders.add (df::DrumLibrary::diskRoot);
+    for (auto& f : folders)
+    {
+        const juce::String label = f == df::DrumLibrary::diskRoot ? juce::String ("MY DISK") : juce::File (f).getFileName().toUpperCase();
+        folderTabs.push_back ({ f, label, v.contains (f), false, {} });
+        for (auto& x : v)   // a pack you narrowed to, right after its folder
+            if (x != f && f != df::DrumLibrary::diskRoot && x.startsWith (f + sep))
+                folderTabs.push_back ({ x, juce::File (x).getFileName().toUpperCase(), true, true, {} });
+    }
+
+    // widths: fit the text, then squeeze evenly if they don't all fit
+    const auto font = Fonts::silkSemi (11.5f, 0.1f);
+    const int gap = 4, arrow = 14;
+    clearButton.setEnabled (! v.isEmpty());
+    std::vector<int> w;
+    int total = 0;
+    for (auto& t : folderTabs)
+    {
+        int tw = juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, (t.pack ? "> " : "") + t.label)) + 16 + (t.path != allFolders && ! t.pack ? arrow : 0);
+        tw = juce::jlimit (40, 190, tw);
+        w.push_back (tw);
+        total += tw + gap;
+    }
+    const int gaps = gap * (int) folderTabs.size(), room = folderArea.getWidth() - gaps;
+    const float squeeze = total > folderArea.getWidth() && total - gaps > 0 ? (float) room / (float) (total - gaps) : 1.0f;
+    int x = folderArea.getX();
+    for (size_t i = 0; i < folderTabs.size(); ++i)
+    {
+        const int tw = juce::jmax (24, (int) ((float) w[i] * squeeze));
+        folderTabs[i].r = { x, folderArea.getY(), tw, folderArea.getHeight() };
+        x += tw + gap;
+    }
+}
+
+void FinderPanel::clickFolderTab (int t, const juce::MouseEvent& e)
+{
+    auto& tab = folderTabs[(size_t) t];
+    auto& v = view;
+    const bool real = tab.path != allFolders && ! tab.pack;
+    const bool onArrow = real && e.x >= tab.r.getRight() - 16;
+    if (real && (onArrow || e.mods.isPopupMenu())) { openPackMenu (t); return; }
+    const bool multi = e.mods.isCommandDown() || e.mods.isShiftDown();
+    if (tab.path == allFolders) { const bool was = v.contains (allFolders); v.clear(); if (! was) v.add (allFolders); }   // ALL (again = blank)
+    else if (tab.pack) v.removeString (tab.path);                                 // a pack tab: click = back out of it
+    else if (multi) { v.removeString (allFolders); if (v.contains (tab.path)) v.removeString (tab.path); else v.add (tab.path); }
+    else if (v.size() == 1 && v[0] == tab.path) v.clear();                        // click the only one again = blank
+    else { v.clear(); v.add (tab.path); }
+    similarTo.clear();
+    rebuild();
+}
+
+void FinderPanel::openPackMenu (int t)
+{
+    if (snap == nullptr) return;
+    const auto root = folderTabs[(size_t) t].path;
+    const auto sep = juce::File::getSeparatorString();
+    const bool u = unlocked();
+    // the folders inside it, skipping single-folder levels (Splice keeps everything under sounds/packs/...)
+    juce::StringArray rels;
+    for (int i = 0; i < (int) snap->entries.size(); ++i)
+        if (snap->entries[(size_t) i].path.startsWith (root + sep) && proc.library->allowed (*snap, i, u))
+            rels.add (snap->entries[(size_t) i].path.substring (root.length() + 1));
+    juce::String base = root;
+    std::map<juce::String, int> kids;
+    for (int depth = 0; depth < 6; ++depth)
+    {
+        kids.clear();
+        for (auto& r : rels)
+            if (r.contains (sep)) ++kids[r.upToFirstOccurrenceOf (sep, false, false)];
+        if (kids.size() != 1) break;
+        const auto only = kids.begin()->first;
+        base += sep + only;
+        juce::StringArray next;
+        for (auto& r : rels) if (r.startsWith (only + sep)) next.add (r.fromFirstOccurrenceOf (sep, false, false));
+        rels = next;
+    }
+    juce::PopupMenu m;
+    m.addSectionHeader (juce::File (root).getFileName());
+    m.addItem (1, "Only this folder", true, view.size() == 1 && view[0] == root);
+    m.addItem (2, "Add it to the view (or Cmd-click the tab)", ! view.contains (root));
+    juce::StringArray packs;
+    if (! kids.empty())
+    {
+        m.addSeparator();
+        m.addSectionHeader ("ONLY ONE FOLDER INSIDE IT");
+        int id = 100;
+        for (auto& [name, n] : kids)
+        {
+            packs.add (base + sep + name);
+            m.addItem (id++, name + "   (" + juce::String (n) + ")", true, view.contains (packs[packs.size() - 1]));
+        }
+    }
+    juce::Component::SafePointer<FinderPanel> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (folderTabs[(size_t) t].r)),
+                     [safe, root, packs] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& v = safe->view;
+        if (r == 1) { v.clear(); v.add (root); }
+        else if (r == 2) { v.removeString (allFolders); v.addIfNotAlreadyThere (root); }
+        else if (r >= 100 && r - 100 < packs.size()) { v.clear(); v.add (packs[r - 100]); }
+        safe->similarTo.clear();
+        safe->rebuild();
+    });
 }
 
 juce::String FinderPanel::statusText() const
@@ -313,6 +463,11 @@ void FinderPanel::resized()
     addButton.setBounds (keys.removeFromLeft (124)); keys.removeFromLeft (6);
     diskButton.setBounds (keys);
     r.removeFromTop (8);
+    folderArea = r.removeFromTop (24);
+    clearButton.setBounds (folderArea.removeFromRight (60));
+    folderArea.removeFromRight (6);
+    layoutFolderTabs();
+    r.removeFromTop (6);
     chipArea = r.removeFromTop (48);
     r.removeFromTop (6);
     auto sr = r.removeFromTop (28);
@@ -351,6 +506,28 @@ void FinderPanel::paint (juce::Graphics& g)
     g.setFont (Fonts::led (11.5f, 0.06f));
     glowText (g, lastStatus.isEmpty() ? statusText() : lastStatus, statusArea.toFloat(), juce::Justification::centredRight, Pal::accent);
 
+    for (auto& t : folderTabs)
+    {
+        auto b = t.r.toFloat();
+        g.setColour (t.on ? Pal::accent.withAlpha (0.18f) : juce::Colour (0xff1b1c1f));
+        g.fillRoundedRectangle (b, 4.0f);
+        g.setColour (t.on ? Pal::accent : juce::Colours::black);
+        g.drawRoundedRectangle (b.reduced (0.5f), 4.0f, 1.0f);
+        auto tb = b.reduced (5.0f, 0.0f);
+        if (t.path != allFolders && ! t.pack)
+        {
+            auto a = tb.removeFromRight (9.0f);
+            juce::Path tri;
+            tri.addTriangle (a.getX(), a.getCentreY() - 2.0f, a.getRight(), a.getCentreY() - 2.0f, a.getCentreX(), a.getCentreY() + 3.0f);
+            g.setColour (t.on ? Pal::accent : Pal::silkLo);
+            g.fillPath (tri);
+            tb.removeFromRight (3.0f);
+        }
+        g.setFont (Fonts::silkSemi (11.5f, 0.1f));
+        g.setColour (t.on ? Pal::accent : Pal::silkMid);
+        g.drawFittedText ((t.pack ? "> " : "") + t.label, tb.toNearestInt(), juce::Justification::centred, 1, 0.5f);
+    }
+
     for (int i = 0; i < numChips; ++i)
     {
         const int c = chipOrder[i];
@@ -376,6 +553,12 @@ void FinderPanel::paint (juce::Graphics& g)
                           headerArea.withTrimmedRight (6), juce::Justification::centredLeft, 1, 0.8f);
     }
 
+}
+
+void FinderPanel::paintOverChildren (juce::Graphics& g)
+{
+    if (veil->isVisible()) return;
+    const bool u = unlocked();
     if (rows.empty())
     {
         auto r = list.getBounds().reduced (16).removeFromTop (60);
@@ -385,15 +568,31 @@ void FinderPanel::paint (juce::Graphics& g)
         const auto folders = proc.library->folders();
         if (folders.isEmpty() && ! (u && proc.library->diskScan())) msg = "Add a folder of samples to start.";
         else if (proc.library->status().scanning) msg = "Reading your folders...";
+        else if (view.isEmpty() && filter == df::DrumLibrary::all) msg = "Click a folder above to see its sounds, or ALL for every folder.";
         else if (filter == df::DrumLibrary::favourites) msg = "No starred sounds here yet. Click the star on a sound.";
         else if (filter == df::DrumLibrary::recentOnly) msg = "Nothing used yet.";
+        else if (! view.isEmpty()) msg = juce::String ("No ") + df::catLabel (cat) + " sounds in this folder. Click ALL to see every folder.";
         else msg = juce::String ("No ") + df::catLabel (cat) + " sounds found in your folders.";
         g.drawFittedText (msg, r, juce::Justification::centredTop, 2);
     }
 }
 
+void FinderPanel::mouseMove (const juce::MouseEvent& e)
+{
+    juce::String tip;
+    for (auto& t : folderTabs)
+        if (t.r.contains (e.getPosition()))
+            tip = t.path == allFolders ? juce::String ("Every folder")
+                : t.path == df::DrumLibrary::diskRoot ? juce::String ("Your whole disk")
+                : t.path + (t.pack ? "\n(click to go back to the whole folder)" : "\nClick: only this folder. Cmd-click: add it. Arrow: pick a pack inside it.");
+    if (tip != getTooltip()) setTooltip (tip);
+}
+
 void FinderPanel::mouseUp (const juce::MouseEvent& e)
 {
+    if (veil->isVisible()) return;
+    for (int t = 0; t < (int) folderTabs.size(); ++t)
+        if (folderTabs[(size_t) t].r.contains (e.getPosition())) { clickFolderTab (t, e); return; }
     for (int i = 0; i < numChips; ++i)
         if (chipBounds (i).contains (e.getPosition())) { filter = df::DrumLibrary::all; setCategory (chipOrder[i]); return; }
 }
