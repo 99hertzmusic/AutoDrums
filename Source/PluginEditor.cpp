@@ -667,6 +667,10 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
 
     addAndMakeVisible (grid);
     addAndMakeVisible (gridScroll);
+    addAndMakeVisible (finderTab);
+    finderTab.onClick = [this] { setFinderHidden (! proc.finderHidden); };
+    finderTab.setButtonText (proc.finderHidden ? "<" : ">");
+    finderTab.setTooltip (proc.finderHidden ? "Show DRUM FINDER" : "Hide DRUM FINDER (more room for the grid)");
     grid.onScroll = [this] (float d)
     {
         const double range = gridScroll.getMaximumRangeLimit() - gridScroll.getCurrentRangeSize();
@@ -741,6 +745,21 @@ void AutoDrumsAudioProcessorEditor::refreshLanes()
     grid.repaint();
 }
 
+int AutoDrumsAudioProcessorEditor::gridWidth() const
+{
+    return proc.finderHidden ? W - 2 * padX - 26 : gridW;   // DRUM FINDER hidden: the grid takes the room
+}
+
+void AutoDrumsAudioProcessorEditor::setFinderHidden (bool hidden)
+{
+    proc.finderHidden = hidden;
+    finderTab.setButtonText (hidden ? "<" : ">");
+    finderTab.setTooltip (hidden ? "Show DRUM FINDER" : "Hide DRUM FINDER (more room for the grid)");
+    resized();
+    refreshLanes();
+    repaint();
+}
+
 void AutoDrumsAudioProcessorEditor::removeLane (DrumLane lane)
 {
     const int i = (int) lane - (int) DrumLane::extra1;
@@ -760,10 +779,12 @@ void AutoDrumsAudioProcessorEditor::layoutGrid()
     }
     else
     {
-        grid.setBounds (padX, gridY, gridW, LaneGrid::headerH + 14 * 25 + 4);
-        gridScroll.setBounds (padX + LaneGrid::nameW, gridY + LaneGrid::headerH + 14 * 25 + 8, gridW - LaneGrid::nameW, 8);
+        grid.setBounds (padX, gridY, gridWidth(), LaneGrid::headerH + 14 * 25 + 4);
+        gridScroll.setBounds (padX + LaneGrid::nameW, gridY + LaneGrid::headerH + 14 * 25 + 8, gridWidth() - LaneGrid::nameW, 8);
     }
-    for (auto* c : std::initializer_list<juce::Component*> { &finder, &loadButton, &swingKnob, &pitchKnob, &levelKnob, &attackKnob, &lengthKnob,
+    finder.setVisible (! bigView && ! proc.finderHidden);
+    finderTab.setVisible (! bigView);
+    for (auto* c : std::initializer_list<juce::Component*> { &loadButton, &swingKnob, &pitchKnob, &levelKnob, &attackKnob, &lengthKnob,
                                                              &midiKey, &audioKey, &stemsKey, &kitKey })
         c->setVisible (! bigView);
 }
@@ -900,7 +921,7 @@ void AutoDrumsAudioProcessorEditor::resized()
     variationKnob.setBounds (1060, 38, 66, 70);
     outputKnob.setBounds (1130, 38, 66, 70);
 
-    auto strip = juce::Rectangle<int> (padX, 122, gridW, 38);
+    auto strip = juce::Rectangle<int> (padX, 122, gridWidth(), 38);
     randomButton.setBounds (strip.removeFromLeft (90)); strip.removeFromLeft (5);
     mutateButton.setBounds (strip.removeFromLeft (80)); strip.removeFromLeft (5);
     undoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (3);
@@ -913,6 +934,7 @@ void AutoDrumsAudioProcessorEditor::resized()
     viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (104));
     layoutGrid();
     finder.setBounds (finderX, mainY - 4, W - padX - finderX, mainH + 4);
+    finderTab.setBounds (proc.finderHidden ? W - padX - 20 : finderX - 20, mainY + mainH / 2 - 40, 20, 80);
 
     infoArea = { padX, 584, 220, 64 };
     loadButton.setBounds (padX, 664, 130, 44);
@@ -989,7 +1011,7 @@ void AutoDrumsAudioProcessorEditor::renderBackground()
     g.fillRect ((float) padX, 112.0f, (float) (W - 2 * padX), 1.0f);
     if (bigView) return;
     g.fillRect ((float) padX, 568.0f, (float) (W - 2 * padX), 1.0f);
-    g.fillRect ((float) finderX - 12.0f, 122.0f, 1.0f, (float) mainH - 4.0f);
+    if (! proc.finderHidden) g.fillRect ((float) finderX - 12.0f, 122.0f, 1.0f, (float) mainH - 4.0f);
     drawScreen (g, waveArea.toFloat());
 }
 

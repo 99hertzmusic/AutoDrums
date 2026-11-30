@@ -150,7 +150,9 @@ public:
     void setBigView (bool on);
     void layoutGrid();
     void setExtraLanes (int n) { extraShown.reset(); for (int i = 0; i < juce::jlimit (0, 4, n); ++i) extraShown.set ((size_t) i); refreshLanes(); }
-    void removeLane (DrumLane lane);   // an extra lane: cleared and hidden (UNDO brings the hits back)
+    void removeLane (DrumLane lane);
+    void setFinderHidden (bool hidden);
+    int gridWidth() const;   // an extra lane: cleared and hidden (UNDO brings the hits back)
 
 private:
     void timerCallback() override;
@@ -167,7 +169,8 @@ private:
 
     std::unique_ptr<HardwareLookAndFeel> laf;
     DrumLane selectedLane = DrumLane::kick;
-    std::bitset<4> extraShown;   // which extra lanes you added (+ LANE); a lane with hits always shows
+    std::bitset<4> extraShown;
+    juce::TextButton finderTab;   // on the line between the grid and DRUM FINDER: hide / show it   // which extra lanes you added (+ LANE); a lane with hits always shows
 
     juce::TextButton runButton { "RUN" }, prevStyle { "<" }, nextStyle { ">" }, fillsButton { "AUTO" },
                      presetsButton { "PRESETS" }, randomButton { "RANDOM" }, mutateButton { "MUTATE" },

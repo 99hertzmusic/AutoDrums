@@ -1073,6 +1073,12 @@ static void snapshots (const juce::File& outDir)
             ed->laneChanged();
             pump (100);
             save (*ed, outDir.getChildFile ("8 renamed lane + quiet hit.png"));
+            ed->setFinderHidden (true);
+            pump (100);
+            check (! ed->finder.isVisible() && ed->gridWidth() > 1000, "DRUM FINDER hides and the grid takes the room");
+            save (*ed, outDir.getChildFile ("9 DRUM FINDER hidden.png"));
+            ed->setFinderHidden (false);
+            check (ed->finder.isVisible(), "...and comes back");
             juce::MemoryBlock mb;
             p.getStateInformation (mb);
             AutoDrumsAudioProcessor q;

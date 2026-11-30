@@ -1010,6 +1010,7 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         keepBits << (keepMask.test ((size_t) lane) ? "1" : "0");
     }
     xml->setAttribute ("keepMask", keepBits);
+    xml->setAttribute ("finderHidden", finderHidden);
 
     xml->setAttribute ("soloMask", soloBits);
     xml->setAttribute ("soloLane", firstSoloLane (soloMask));
@@ -1094,6 +1095,7 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
         engine.setMuteMask (muteMask);
 
         keepMask.reset();
+        finderHidden = xml->getBoolAttribute ("finderHidden", false);
         const auto keepBits = xml->getStringAttribute ("keepMask");
         for (int lane = 0; lane < DrumEngine::laneCount && lane < keepBits.length(); ++lane)
             keepMask.set ((size_t) lane, keepBits[(int) lane] == '1');

@@ -48,6 +48,7 @@ public:
 
     // ── DRUM FINDER (one library per process) ──────────────────────────────
     juce::SharedResourcePointer<df::DrumLibrary> library;
+    bool finderHidden = false;   // DRUM FINDER collapsed (the grid takes the room); saved with the song
 
     // ── Lanes ───────────────────────────────────────────────────────────────
     static const std::vector<DrumLane>& displayLanes();     // the on-screen order
