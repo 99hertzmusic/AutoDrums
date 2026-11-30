@@ -245,7 +245,11 @@ void LaneGrid::paint (juce::Graphics& g)
             const float x = nameW + b * DrumEngine::stepsPerBar * cellW - scrollX;
             g.setColour (Pal::silkLo);
             g.drawText ("BAR " + juce::String (b + 1), juce::Rectangle<float> (x + 2.0f, 0.0f, 80.0f, (float) headerH - 4.0f), juce::Justification::centredLeft);
-            if (b > 0) { g.setColour (Pal::accent.withAlpha (0.35f)); g.fillRect (x - 1.0f, (float) headerH, 1.5f, (float) lanes.size() * rowH); }
+            if (b > 0)
+            {   // a clear line where each bar starts
+                g.setColour (Pal::accent.withAlpha (0.9f));
+                g.fillRect (x - 2.0f, 2.0f, 3.0f, (float) headerH - 2.0f + (float) lanes.size() * rowH);
+            }
         }
         for (int r = 0; r < (int) lanes.size(); ++r)
         {
@@ -347,6 +351,7 @@ void LaneGrid::mouseDown (const juce::MouseEvent& e)
     if (r < 0) return;
     const auto lane = lanes[(size_t) r];
     auto& p = ed.proc;
+    if (e.x < nameW && e.mods.isPopupMenu()) { laneMenu (r); return; }
     if (e.x < nameW)
     {
         const float right = (float) nameW - 6.0f;
@@ -392,6 +397,33 @@ void LaneGrid::mouseDrag (const juce::MouseEvent& e)
     if (step < 0 || step >= bars * DrumEngine::stepsPerBar) return;
     ed.proc.setStep (lanes[(size_t) paintRow], step, paintValue);
     repaint();
+}
+
+void LaneGrid::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+{
+    const float d = std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY;
+    if (onScroll && d != 0.0f) onScroll (d);
+}
+
+void LaneGrid::laneMenu (int r)
+{
+    if (r < 0 || r >= (int) lanes.size()) return;
+    const auto lane = lanes[(size_t) r];
+    const bool extra = (int) lane >= (int) DrumLane::extra1 && (int) lane <= (int) DrumLane::extra4;
+    juce::PopupMenu m;
+    m.addSectionHeader (ed.proc.laneTitle (lane).toUpperCase());
+    m.addItem (1, "Rename");
+    m.addItem (2, "Clear its hits");
+    if (extra) m.addItem (3, "Remove lane");
+    juce::Component::SafePointer<LaneGrid> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (0, headerH + r * rowH, nameW, rowH))),
+                     [safe, r, lane] (int res)
+    {
+        if (safe == nullptr) return;
+        if (res == 1) safe->renameLane (r);
+        else if (res == 2) { safe->ed.proc.clearLane (lane); safe->ed.laneChanged(); }
+        else if (res == 3) safe->ed.removeLane (lane);
+    });
 }
 
 void LaneGrid::mouseDoubleClick (const juce::MouseEvent& e)
@@ -553,8 +585,16 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     viewButton.setTooltip ("The pattern full size (for videos). Press again to go back.");
     viewButton.onClick = [this] { setBigView (! bigView); };
     addAndMakeVisible (viewButton);
-    addLaneButton.setTooltip ("Show another extra lane");
-    addLaneButton.onClick = [this] { extraLanes = (extraLanes + 1) % 5; refreshLanes(); };
+    addLaneButton.setTooltip ("Add an extra lane (up to 4). Right-click a lane's name to remove it.");
+    addLaneButton.onClick = [this]
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto l = (DrumLane) ((int) DrumLane::extra1 + i);
+            if (! extraShown.test ((size_t) i) && ! proc.getEngine().laneHasActiveSteps (l)) { extraShown.set ((size_t) i); break; }
+        }
+        refreshLanes();
+    };
     loadButton.setTooltip ("Load a WAV / AIFF into this lane (or drop one on the lane)");
     loadButton.onClick = [this]
     {
@@ -627,6 +667,11 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
 
     addAndMakeVisible (grid);
     addAndMakeVisible (gridScroll);
+    grid.onScroll = [this] (float d)
+    {
+        const double range = gridScroll.getMaximumRangeLimit() - gridScroll.getCurrentRangeSize();
+        gridScroll.setCurrentRangeStart (juce::jlimit (0.0, juce::jmax (0.0, range), gridScroll.getCurrentRangeStart() - d * 600.0));
+    };
     gridScroll.setAutoHide (true);
     gridScroll.setColour (juce::ScrollBar::thumbColourId, Pal::lampOff);
 
@@ -679,21 +724,31 @@ void AutoDrumsAudioProcessorEditor::refreshLanes()
     {
         const bool extra = l == DrumLane::extra1 || l == DrumLane::extra2 || l == DrumLane::extra3 || l == DrumLane::extra4;
         const int extraIndex = (int) l - (int) DrumLane::extra1;
-        if (! extra || extraIndex < extraLanes || proc.getEngine().laneHasActiveSteps (l)) grid.lanes.push_back (l);
+        if (! extra || extraShown.test ((size_t) extraIndex) || proc.getEngine().laneHasActiveSteps (l)) grid.lanes.push_back (l);
     }
     grid.bars = proc.currentBars();
     layoutGrid();
     const int gw = grid.getWidth();
     const float avail = (float) (gw - LaneGrid::nameW - 4);
     grid.cellW = juce::jmax (17.0f, avail / (float) DrumEngine::stepsPerBar);   // always the 1-bar zoom; more bars scroll (Sam, 30 Nov)
-    if (bigView) grid.rowH = juce::jlimit (25, 52, (grid.getHeight() - LaneGrid::headerH - 4) / juce::jmax (1, (int) grid.lanes.size()));
-    else grid.rowH = 25;
+    // the lanes fill the grid area; more lanes = shorter rows (Sam, 30 Nov)
+    grid.rowH = juce::jlimit (22, bigView ? 52 : 44, (grid.getHeight() - LaneGrid::headerH - 4) / juce::jmax (1, (int) grid.lanes.size()));
     const int contentW = grid.contentWidth();
     gridScroll.setRangeLimits (0.0, (double) juce::jmax (gw, contentW));
     gridScroll.setCurrentRange ((double) grid.scrollX, (double) gw);
     gridScroll.setVisible (contentW > gw);
     if (contentW <= gw) grid.scrollX = 0;
     grid.repaint();
+}
+
+void AutoDrumsAudioProcessorEditor::removeLane (DrumLane lane)
+{
+    const int i = (int) lane - (int) DrumLane::extra1;
+    if (i < 0 || i >= 4) return;
+    proc.clearLane (lane);
+    extraShown.reset ((size_t) i);
+    if (selectedLane == lane) selectLane (DrumLane::kick);
+    laneChanged();
 }
 
 void AutoDrumsAudioProcessorEditor::layoutGrid()
@@ -782,7 +837,8 @@ void AutoDrumsAudioProcessorEditor::updateLocks()
     const int style = proc.currentStyleIndex();
     const auto& sd = styles::get (style);
     const auto fills = (int) std::lround (proc.getApvts().getRawParameterValue ("fills")->load());
-    const juce::String sub = juce::String (sd.swingPct, 0) + "% SWING  " + juce::String (sd.bpm) + " BPM";
+    const double bpm = proc.getLastBpm();   // your track's tempo (AutoDrums always plays at it)
+    const juce::String sub = juce::String (sd.swingPct, 0) + "% SWING   TRACK " + (std::abs (bpm - std::round (bpm)) < 0.05 ? juce::String (juce::roundToInt (bpm)) : juce::String (bpm, 1)) + " BPM";
     if (styleScreen.name != sd.name.toUpperCase() || styleScreen.locked != ! ad::gate::style (style, u) || styleScreen.sub != sub)
     {
         styleScreen.name = sd.name.toUpperCase(); styleScreen.sub = sub; styleScreen.locked = ! ad::gate::style (style, u);

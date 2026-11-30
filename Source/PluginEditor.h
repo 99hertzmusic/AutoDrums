@@ -1,4 +1,5 @@
 #pragma once
+#include <bitset>
 
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
@@ -76,6 +77,9 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override { paintRow = -1; velRow = -1; velStep = -1; repaint(); }
     void mouseDoubleClick (const juce::MouseEvent&) override;   // on a lane name: rename it
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;   // trackpad: scroll across the bars
+    std::function<void (float)> onScroll;
+    void laneMenu (int row);
     void renameLane (int row);
     bool isInterestedInDragSource (const SourceDetails& d) override { return d.description.toString().startsWith ("adfile:"); }
     void itemDragEnter (const SourceDetails& d) override { dropRow = rowAt (d.localPosition.y); repaint(); }
@@ -145,7 +149,8 @@ public:
     bool bigView = false;
     void setBigView (bool on);
     void layoutGrid();
-    void setExtraLanes (int n) { extraLanes = juce::jlimit (0, 4, n); refreshLanes(); }
+    void setExtraLanes (int n) { extraShown.reset(); for (int i = 0; i < juce::jlimit (0, 4, n); ++i) extraShown.set ((size_t) i); refreshLanes(); }
+    void removeLane (DrumLane lane);   // an extra lane: cleared and hidden (UNDO brings the hits back)
 
 private:
     void timerCallback() override;
@@ -162,7 +167,7 @@ private:
 
     std::unique_ptr<HardwareLookAndFeel> laf;
     DrumLane selectedLane = DrumLane::kick;
-    int extraLanes = 0;
+    std::bitset<4> extraShown;   // which extra lanes you added (+ LANE); a lane with hits always shows
 
     juce::TextButton runButton { "RUN" }, prevStyle { "<" }, nextStyle { ">" }, fillsButton { "AUTO" },
                      presetsButton { "PRESETS" }, randomButton { "RANDOM" }, mutateButton { "MUTATE" },

@@ -95,6 +95,11 @@ public:
     void randomizeMovementPattern();               // RANDOM: a new roll of the style (locked lanes kept)
     // FILLS: new fill bars (newFill = a different fill each press), the rest of your pattern kept
     void applyFills (int oldFills, bool newFill);
+    void clearLane (DrumLane lane);               // every hit off (UNDO-able)
+    // Fills on top of whatever pattern is there: un-fill the old fill bars (copy the bar before), then add the
+    // generator's fill moves (what its fill bar adds over its own plain bar, same seed). Engine lock held.
+    void addFillsLocked (int oldFills, int newFills, uint32_t seed);
+    void writeClassicHouseLocked();               // the Classic 4x4 groove, bar for bar (Sam's reference, 30 Nov)
     void applyCurrentStylePattern();               // the style's base pattern (same every time)
     void mutatePattern();                          // MUTATE: a few small edits
     void rollLane (DrumLane lane);                 // the lane's dice

@@ -104,6 +104,8 @@ AutoDrumsAudioProcessor::AutoDrumsAudioProcessor()
         p.seed = styles::preset (0).seed;   // the Classic 4x4 preset's groove (its knobs are the defaults)
         styles::generate (engine, p);
         patternSeed = p.seed;
+        writeClassicHouseLocked();
+        addFillsLocked (styles::fillsOff, p.fills, p.seed);
         styles::applySwing (engine, 0, keepMask);
     }
     startTimer (2000);
@@ -469,32 +471,94 @@ void AutoDrumsAudioProcessor::applyFills (int oldFills, bool newFill)
     checkpoint();
     {
         const juce::ScopedLock lock (engineLock);
-        std::vector<SequencerStep> mine;
-        for (int l = 0; l < DrumEngine::laneCount; ++l)
-            for (int i = 0; i < DrumEngine::maxSteps; ++i) mine.push_back (engine.getStep ((DrumLane) l, i));
-        auto p = patternParams();
         if (newFill) randomSeed = randomSeed * 1664525u + 1013904223u;
-        p.seed = newFill ? randomSeed : patternSeed;   // a new fill, or (fills off) the groove's own bars back
-        const int bars = juce::jlimit (1, DrumEngine::maxBars, p.bars);
-        styles::generate (engine, p);   // only its fill bars are kept (below)
-        std::array<bool, DrumEngine::maxBars> fillBar {};
-        for (int b = 0; b < bars; ++b) fillBar[(size_t) b] = styles::isFillBar (b, bars, oldFills) || styles::isFillBar (b, bars, p.fills);
-        for (int l = 0; l < DrumEngine::laneCount; ++l)
-            for (int i = 0; i < DrumEngine::maxSteps; ++i)
-            {
-                const int bar = i / DrumEngine::stepsPerBar;
-                bool fromNew = bar < bars && fillBar[(size_t) bar];
-                if ((DrumLane) l == DrumLane::crash && i % DrumEngine::stepsPerBar == 0)   // the crash on the bar after a fill
-                    fromNew = fromNew || fillBar[(size_t) ((bar + bars - 1) % bars)];
-                if (! fromNew || p.keep.test ((size_t) l))
-                {
-                    const auto& st = mine[(size_t) (l * DrumEngine::maxSteps + i)];
-                    engine.setStep ((DrumLane) l, i, st.active, st.velocity);
-                    if (st.active && st.userVel) engine.setStepVelocity ((DrumLane) l, i, st.velocity);
-                }
-            }
+        addFillsLocked (oldFills, (int) std::lround (apvts.getRawParameterValue ("fills")->load()), newFill ? randomSeed : patternSeed);
     }
     pushHistory (juce::String ("FILLS ") + styles::fillsName ((int) std::lround (apvts.getRawParameterValue ("fills")->load())));
+}
+
+void AutoDrumsAudioProcessor::addFillsLocked (int oldFills, int newFills, uint32_t seed)
+{
+    const int N = DrumEngine::laneCount * DrumEngine::maxSteps;
+    auto grab = [&] { std::vector<SequencerStep> v; v.reserve ((size_t) N);
+                      for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = 0; i < DrumEngine::maxSteps; ++i) v.push_back (engine.getStep ((DrumLane) l, i));
+                      return v; };
+    auto put = [&] (int l, int i, const SequencerStep& st)
+    {
+        engine.setStep ((DrumLane) l, i, st.active, st.velocity);
+        if (st.active && st.userVel) engine.setStepVelocity ((DrumLane) l, i, st.velocity);
+    };
+    auto mine = grab();
+    auto p = patternParams();
+    const int bars = juce::jlimit (1, DrumEngine::maxBars, p.bars);
+    p.seed = seed;
+    p.fills = styles::fillsOff;  styles::generate (engine, p);  const auto g0 = grab();
+    p.fills = newFills;          styles::generate (engine, p);  const auto g1 = grab();
+    for (int k = 0; k < N; ++k) put (k / DrumEngine::maxSteps, k % DrumEngine::maxSteps, mine[(size_t) k]);
+    auto same = [] (const SequencerStep& a, const SequencerStep& b) { return a.active == b.active && (! a.active || std::abs (a.velocity - b.velocity) < 0.001f); };
+    const int S = DrumEngine::stepsPerBar;
+    for (int bar = 0; bar < bars; ++bar)
+    {
+        const bool oldF = oldFills != styles::fillsOff && styles::isFillBar (bar, bars, oldFills);
+        const bool newF = newFills != styles::fillsOff && styles::isFillBar (bar, bars, newFills);
+        if (! oldF && ! newF) continue;
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+        {
+            if (keepMask.test ((size_t) l)) continue;
+            for (int s = 0; s < S; ++s)
+            {
+                const int i = bar * S + s, k = l * DrumEngine::maxSteps + i;
+                if (oldF && bar > 0) put (l, i, engine.getStep ((DrumLane) l, i - S));      // the old fill out: the bar before
+                if (newF && ! same (g0[(size_t) k], g1[(size_t) k])) put (l, i, g1[(size_t) k]);   // the new fill's moves in
+            }
+            if ((DrumLane) l == DrumLane::crash && bar + 1 < bars)   // the crash on the bar after a fill
+            {
+                const int i = (bar + 1) * S, k = l * DrumEngine::maxSteps + i;
+                if (newF && ! same (g0[(size_t) k], g1[(size_t) k])) put (l, i, g1[(size_t) k]);
+                else if (oldF && ! newF) engine.setStep (DrumLane::crash, i, false, 0.0f);
+            }
+        }
+    }
+}
+
+void AutoDrumsAudioProcessor::writeClassicHouseLocked()
+{
+    // 1 bar, repeated: kick 4x4, clap 2 + 4, a ghost snare, syncopated closed hats, open hats on the off-beat, one rim
+    struct Row { DrumLane lane; const char* hits; float vel; };
+    static const Row rows[] {
+        { DrumLane::kick,      "X...X...X...X...", 1.0f  },
+        { DrumLane::clap,      "....X.......X...", 0.9f  },
+        { DrumLane::snare,     "......x.........", 0.45f },
+        { DrumLane::closedHat, "XX.X...X...XX..X", 0.7f  },
+        { DrumLane::openHat,   "..X...X...X...X.", 0.8f  },
+        { DrumLane::rim,       ".............X..", 0.6f  },
+    };
+    const int bars = juce::jlimit (1, DrumEngine::maxBars, patternParams().bars);
+    for (int l = 0; l < DrumEngine::laneCount; ++l)
+        if (! keepMask.test ((size_t) l)) engine.clearLaneSteps ((DrumLane) l);
+    for (auto& r : rows)
+    {
+        if (keepMask.test ((size_t) r.lane)) continue;
+        for (int b = 0; b < bars; ++b)
+            for (int s = 0; s < 16; ++s)
+                if (r.hits[s] != '.')
+                {   // a touch of human feel on the hats (off-beats a bit softer), the rest as written
+                    float v = r.vel;
+                    if (r.lane == DrumLane::closedHat) v = (s % 4 == 0) ? 0.75f : (s % 2 == 0 ? 0.62f : 0.55f);
+                    engine.setStep (r.lane, b * 16 + s, true, v);
+                }
+    }
+    if (! keepMask.test ((size_t) DrumLane::crash)) engine.setStep (DrumLane::crash, 0, true, 0.7f);
+}
+
+void AutoDrumsAudioProcessor::clearLane (DrumLane lane)
+{
+    checkpoint();
+    {
+        const juce::ScopedLock lock (engineLock);
+        engine.clearLaneSteps (lane);
+    }
+    pushHistory ("CLEAR " + laneTitle (lane));
 }
 
 void AutoDrumsAudioProcessor::applyCurrentStylePattern()
@@ -727,6 +791,7 @@ bool AutoDrumsAudioProcessor::applyPreset (int i)
         p.seed = pr.seed;
         styles::generate (engine, p);
         patternSeed = p.seed;
+        if (i == 0) { writeClassicHouseLocked(); addFillsLocked (styles::fillsOff, pr.fills, pr.seed); }   // Classic 4x4: the exact groove + fills
         styles::applySwing (engine, pr.style, keepMask);
     }
     if (pr.kit > 0)
