@@ -626,12 +626,28 @@ void AutoDrumsAudioProcessor::rollLane (DrumLane lane)
     checkpoint();
     {
         const juce::ScopedLock lock (engineLock);
-        randomSeed = randomSeed * 1664525u + 1013904223u;
-        auto p = patternParams();
-        p.seed = randomSeed;
-        p.keep.reset();
-        p.onlyLane = (int) lane;
-        styles::generate (engine, p);
+        // A new pattern for this lane only (the sound stays). The dice rolls freer than the knobs (at calm settings
+        // every roll came out the same: Sam, 30 Nov) and keeps rolling until the hits you see change.
+        auto bits = [&] { juce::String b; for (int i = 0; i < DrumEngine::maxSteps; ++i) b << (engine.getStep (lane, i).active ? "x" : "."); return b; };
+        const auto before = bits();
+        std::vector<SequencerStep> mine;
+        for (int i = 0; i < DrumEngine::maxSteps; ++i) mine.push_back (engine.getStep (lane, i));
+        for (int tries = 0; tries < 16; ++tries)
+        {
+            randomSeed = randomSeed * 1664525u + 1013904223u;
+            juce::Random r ((juce::int64) randomSeed);
+            auto p = patternParams();
+            p.seed = randomSeed;
+            p.keep.reset();
+            p.onlyLane = (int) lane;
+            p.amount = juce::jmax (p.amount, 0.55f);
+            p.density = juce::jlimit (0.3f, 0.9f, p.density + (r.nextFloat() - 0.4f) * 0.5f);
+            p.variation = juce::jmin (p.variation, 0.1f);   // (the new pattern repeats bar to bar)
+            styles::generate (engine, p);
+            const auto now = bits();
+            if (now != before && now.containsChar ('x')) break;
+            if (tries == 15) for (int i = 0; i < DrumEngine::maxSteps; ++i) engine.setStep (lane, i, mine[(size_t) i].active, mine[(size_t) i].velocity);
+        }
     }
     pushHistory ("DICE " + laneDisplayName (lane));
 }

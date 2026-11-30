@@ -323,18 +323,18 @@ void LaneGrid::paint (juce::Graphics& g)
         auto key = [&] (const char* t, float x, bool on, juce::Colour col)
         {
             auto k = juce::Rectangle<float> (x, row.getY() + 3.0f, 20.0f, row.getHeight() - 6.0f);
-            g.setColour (on ? col.withAlpha (0.25f) : juce::Colour (0xff2a2b2f));
+            g.setColour (on ? col.withAlpha (0.25f) : juce::Colour (0xff222326));   // quiet unless on
             g.fillRoundedRectangle (k, 3.0f);
-            g.setColour (on ? col : Pal::silkLo);
+            g.setColour (on ? col : Pal::silkLo.withAlpha (0.55f));
             g.setFont (Fonts::silkBold (12.0f, 0.0f));
             g.drawText (t, k, juce::Justification::centred);
         };
         // dice: a new roll for this lane only
         {
             auto k = juce::Rectangle<float> (row.getRight() - 69.0f, row.getY() + 3.0f, 20.0f, row.getHeight() - 6.0f);
-            g.setColour (juce::Colour (0xff2a2b2f));
+            g.setColour (juce::Colour (0xff222326));
             g.fillRoundedRectangle (k, 3.0f);
-            g.setColour (Pal::silkMid);
+            g.setColour (Pal::silkLo.withAlpha (0.75f));
             auto d = k.withSizeKeepingCentre (11.0f, 11.0f);
             g.drawRoundedRectangle (d, 2.0f, 1.0f);
             for (auto pt : { juce::Point<float> (0.28f, 0.28f), { 0.72f, 0.72f }, { 0.5f, 0.5f } })
@@ -581,6 +581,37 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
         juce::Random rng;
         proc.randomSounds (rng);
         laneChanged();
+    };
+    // 30 Nov redesign: the toolbar keeps RANDOM, MUTATE, UNDO, REDO; the rest lives in MORE
+    for (auto* b : { &historyButton, &keepButton, &soundsButton, &addLaneButton }) b->setVisible (false);
+    addAndMakeVisible (moreButton);
+    moreButton.setTooltip ("History, keep this pattern, random sounds, add a lane, full view, hide DRUM FINDER");
+    moreButton.onClick = [this]
+    {
+        const bool u = proc.unlocked.load();
+        int shownExtras = 0;
+        for (auto& l : grid.lanes) if ((int) l >= (int) DrumLane::extra1 && (int) l <= (int) DrumLane::extra4) ++shownExtras;
+        juce::PopupMenu m;
+        m.addItem (1, "History...");
+        m.addItem (2, "Keep this pattern");
+        m.addSeparator();
+        m.addItem (3, juce::String ("Random sounds (new kit, same pattern)") + (ad::gate::randomSounds (u) ? "" : "   (upgrade)"));
+        m.addItem (4, "Add a lane", shownExtras < 4);
+        m.addSeparator();
+        m.addItem (5, "Full view (for videos)");
+        m.addItem (6, proc.finderHidden ? "Show DRUM FINDER" : "Hide DRUM FINDER");
+        juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&moreButton), [safe] (int r)
+        {
+            if (safe == nullptr) return;
+            auto& self = *safe;
+            if (r == 1) self.openHistoryMenu();
+            else if (r == 2) self.keepButton.triggerClick();
+            else if (r == 3) self.soundsButton.triggerClick();
+            else if (r == 4) self.addLaneButton.triggerClick();
+            else if (r == 5) self.setBigView (true);
+            else if (r == 6) self.setFinderHidden (! self.proc.finderHidden);
+        });
     };
     viewButton.setTooltip ("The pattern full size (for videos). Press again to go back.");
     viewButton.onClick = [this] { setBigView (! bigView); };
@@ -922,16 +953,15 @@ void AutoDrumsAudioProcessorEditor::resized()
     outputKnob.setBounds (1130, 38, 66, 70);
 
     auto strip = juce::Rectangle<int> (padX, 122, gridWidth(), 38);
-    randomButton.setBounds (strip.removeFromLeft (90)); strip.removeFromLeft (5);
-    mutateButton.setBounds (strip.removeFromLeft (80)); strip.removeFromLeft (5);
-    undoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (3);
-    redoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (5);
-    historyButton.setBounds (strip.removeFromLeft (84)); strip.removeFromLeft (3);
-    keepButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (8);
-    soundsButton.setBounds (strip.removeFromLeft (126));
-    addLaneButton.setBounds (strip.removeFromRight (66));
+    randomButton.setBounds (strip.removeFromLeft (112)); strip.removeFromLeft (8);
+    mutateButton.setBounds (strip.removeFromLeft (104)); strip.removeFromLeft (20);
+    undoButton.setBounds (strip.removeFromLeft (80)); strip.removeFromLeft (6);
+    redoButton.setBounds (strip.removeFromLeft (80)); strip.removeFromLeft (5);
+    moreButton.setBounds (strip.removeFromRight (96));
     strip.removeFromRight (5);
-    viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (104));
+    viewButton.setBounds (W - padX - 110, 122, 110, 38);
+    viewButton.setVisible (bigView);   // (only BACK, in full view)
+    moreButton.setVisible (! bigView);
     layoutGrid();
     finder.setBounds (finderX, mainY - 4, W - padX - finderX, mainH + 4);
     finderTab.setBounds (proc.finderHidden ? W - padX - 20 : finderX - 20, mainY + mainH / 2 - 40, 20, 80);
@@ -1184,7 +1214,7 @@ void AutoDrumsAudioProcessorEditor::openHistoryMenu()
     m.addSeparator();
     m.addSubMenu ("KEPT (" + juce::String ((int) favs.size()) + ")", kept, ! favs.empty());
     juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&historyButton), [safe, favs] (int r)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&moreButton), [safe, favs] (int r)
     {
         if (safe == nullptr || r <= 0) return;
         if (r >= 1000) { safe->proc.pushHistory ("Start"); safe->proc.restorePattern (favs[(size_t) (r - 1000)]); safe->proc.pushHistory ("KEPT " + favs[(size_t) (r - 1000)].label); }

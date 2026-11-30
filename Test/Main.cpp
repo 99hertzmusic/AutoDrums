@@ -923,6 +923,23 @@ static void diagTests (const juce::File& outDir)
         }
         check (allChange, "every FILLS press gives a new fill (1, 2, 4 and 8 bars)");
     }
+    {   // the lane dice: a new pattern for that lane only, same sound
+        AutoDrumsAudioProcessor f3;
+        f3.prepareToPlay (44100.0, 512);
+        setUnlocked (f3, true);
+        auto lane = [&] (DrumLane l) { juce::String s2; for (int i = 0; i < 128; ++i) s2 << (f3.getStep (l, i).active ? "x" : "."); return s2; };
+        int newPatterns = 0; bool soundSame = true, othersSame = true;
+        for (int k = 0; k < 6; ++k)
+        {
+            const auto sh = lane (DrumLane::shaker), kk = lane (DrumLane::kick), snd = f3.getSamplePath (DrumLane::shaker);
+            f3.rollLane (DrumLane::shaker);
+            newPatterns += lane (DrumLane::shaker) != sh ? 1 : 0;
+            soundSame = soundSame && f3.getSamplePath (DrumLane::shaker) == snd;
+            othersSame = othersSame && lane (DrumLane::kick) == kk;
+            std::printf ("  info  shaker dice %d: %s\n", k, lane (DrumLane::shaker).substring (0, 32).toRawUTF8());
+        }
+        check (newPatterns >= 5 && soundSame && othersSame, "shaker dice: new shaker pattern each roll (" + juce::String (newPatterns) + "/6), same sound, other lanes untouched");
+    }
     // FILLS while playing: look for clicks (sample jumps) and peaks vs the same audio without the press
     auto stats = [] (const juce::AudioBuffer<float>& b, int from, int to, float& peak, float& jump)
     {

@@ -175,7 +175,7 @@ private:
     juce::TextButton runButton { "RUN" }, prevStyle { "<" }, nextStyle { ">" }, fillsButton { "AUTO" },
                      presetsButton { "PRESETS" }, randomButton { "RANDOM" }, mutateButton { "MUTATE" },
                      undoButton { "UNDO" }, redoButton { "REDO" }, historyButton { "HISTORY" }, keepButton { "KEEP" },
-                     soundsButton { "RANDOM SOUNDS" }, addLaneButton { "+ LANE" }, viewButton { "FULL VIEW" },
+                     soundsButton { "RANDOM SOUNDS" }, addLaneButton { "+ LANE" }, viewButton { "FULL VIEW" }, moreButton { "MORE" },
                      loadButton { "LOAD FILE" }, licenceButton;
     StyleScreen styleScreen;
     std::array<juce::TextButton, 4> barButtons { juce::TextButton ("1"), juce::TextButton ("2"), juce::TextButton ("4"), juce::TextButton ("8") };

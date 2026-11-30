@@ -262,6 +262,13 @@ public:
                                                                    : (on || ((bool) b.getProperties().getWithDefault ("lit", false) && ! locked));
         auto r = b.getLocalBounds().toFloat().reduced (1.0f).withTrimmedBottom (3.0f);
         if (on || down) r.translate (0.0f, 2.0f);
+        if (r.getHeight() < 26.0f)
+        {   // too short for a lamp (it pushed the text out of the box): lit = green text
+            g.setFont (Fonts::silkSemi (12.0f, 0.12f));
+            g.setColour (lit ? Pal::accent : Pal::silkMid.withAlpha (b.isEnabled() ? 1.0f : 0.5f));
+            g.drawText (b.getButtonText(), r, juce::Justification::centred);
+            return;
+        }
         const bool small = r.getHeight() < 34.0f;
 
         const float lw = small ? 20.0f : 30.0f, lh = small ? 3.0f : 4.0f;

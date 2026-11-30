@@ -1,6 +1,6 @@
 #pragma once
-// DRUM FINDER panel: folders, category chips (follow the selected lane), search, favourites / recent,
-// the sound list (click or arrow keys = audition; with LIVE on the sound swaps into the lane in time with the beat),
+// DRUM FINDER panel (redesigned 30 Nov): category chips (follow the selected lane) on top; a folder list on the left
+// (Favourites, Recent, All folders, each folder you added with its packs, + Add folder); search + the sound list (click or arrow keys = audition; with LIVE on the sound swaps into the lane in time with the beat),
 // SIMILAR and SHUFFLE KIT.
 #include "PluginProcessor.h"
 
@@ -22,11 +22,12 @@ public:
     void selectPath (const juce::String& path);   // tests / snapshots
     int numRows() const { return (int) rows.size(); }
     void selectRow (int row);
-    // the folder view: opens blank; click folder tabs (or ALL) to see sounds, CLEAR = blank again
-    void showAll() { view = juce::StringArray { allFolders }; rebuild(); }
-    void clearView() { view.clear(); rebuild(); }
+    // the folder list: opens with nothing picked (blank); click a folder to see only its sounds, click it again = blank
+    void showAll() { selectFolder (allFolders); }
+    void clearView() { selectFolder ({}); }
     bool blank() const { return view.isEmpty(); }
-    void setViewForTests (const juce::StringArray& v) { view = v; rebuild(); }
+    void setViewForTests (const juce::StringArray& v) { if (v.size() == 1) selectFolder (v[0]); else { view = v; rebuild(); } }
+    void selectFolder (const juce::String& key);   // "" = nothing, allFolders, favKey, recentKey, or a folder / pack path
     void similarTo_clearForTests() { similarTo.clear(); }
 
     std::function<void (const juce::String& reason)> onLocked;
@@ -52,23 +53,29 @@ private:
     bool keyPressed (const juce::KeyPress&, juce::Component*) override;   // S = SIMILAR, F = star, Esc = back
     void rebuild();
     void audition (int row, bool forceLoad);
-    void openFolderMenu();
     void chooseFolder();
     bool tryAddFolder (const juce::File& dir);
     juce::String statusText() const;
     juce::Rectangle<int> chipBounds (int c) const;
-    // the folder bar: ALL + one tab per folder you added (+ any pack you narrowed to)
     bool inView (const df::Snapshot&, int idx) const;
-    void layoutFolderTabs();
-    void clickFolderTab (int tab, const juce::MouseEvent&);
-    void openPackMenu (int tab);
-    struct FolderTab { juce::String path, label; bool on = false, pack = false; juce::Rectangle<int> r; };
-    std::vector<FolderTab> folderTabs;
+    // the folder list (left column)
+    enum RowKind { rowFav, rowRecent, rowAll, rowFolder, rowPack, rowDisk, rowAdd, rowGap };
+    struct FolderRow { RowKind kind; juce::String key, label; bool expandable = false, expanded = false; int count = -1; juce::Rectangle<int> r; };
+    std::vector<FolderRow> folderRows;
+    void layoutFolderRows();
+    void clickFolderRow (int i, const juce::MouseEvent&);
+    void folderRowMenu (int i);
+    std::vector<std::pair<juce::String, int>> packsIn (const juce::String& root) const;
+    juce::StringArray expanded;
+    juce::String selected;                          // the picked row's key
+    int folderScroll = 0;
     juce::StringArray view;                         // empty = blank; allFolders = everything
     static constexpr const char* allFolders = "@all";
-    juce::TextButton clearButton { "CLEAR" };
+    static constexpr const char* favKey = "@fav";
+    static constexpr const char* recentKey = "@recent";
     juce::Rectangle<int> folderArea;
     void mouseUp (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     bool unlocked() const { return proc.unlocked.load(); }
 
     AutoDrumsAudioProcessor& proc;
@@ -84,8 +91,7 @@ private:
     int lastAudRow = -1;
     juce::uint32 lastAudMs = 0;
 
-    juce::TextButton foldersButton { "FOLDERS" }, addButton { "ADD FOLDER" }, diskButton { "SCAN DISK" },
-                     favButton { "FAVS" }, recentButton { "RECENT" }, similarButton { "SIMILAR" },
+    juce::TextButton similarButton { "SIMILAR" },
                      shuffleButton { "SHUFFLE KIT" }, liveButton { "LIVE" }, backButton { "BACK" },
                      suggest1, suggest2;
     juce::TextEditor search;
