@@ -900,6 +900,29 @@ static void diagTests (const juce::File& outDir)
         keptOthers = true; for (int b : { 0, 1, 2, 4, 5, 6 }) keptOthers = keptOthers && f2[b] == before[b];
         check (keptOthers, "...and still keeps the rest");
     }
+    {   // every FILLS press changes the pattern, on 1, 2, 4 and 8 bars (Sam, 30 Nov: "fill button doesn't work")
+        bool allChange = true;
+        for (int bc : { 0, 1, 2, 3 })
+        {
+            AutoDrumsAudioProcessor f2;
+            f2.prepareToPlay (44100.0, 512);
+            f2.getApvts().getParameter ("bars")->setValueNotifyingHost (f2.getApvts().getParameter ("bars")->convertTo0to1 ((float) bc));
+            f2.applyCurrentStylePattern();
+            auto all = [&] { juce::String s2; for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = 0; i < 128; ++i) s2 << (f2.getStep ((DrumLane) l, i).active ? "x" : "."); return s2; };
+            for (int k = 0; k < 4; ++k)
+            {
+                const auto b0 = all();
+                f2.applyFills ((int) std::lround (f2.getApvts().getRawParameterValue ("fills")->load()), true);
+                if (all() == b0) allChange = false;
+            }
+            if (bc == 0)
+            {
+                juce::String row; for (int l : { 0, 1, 2, 4 }) { for (int i = 0; i < 16; ++i) row << (f2.getStep ((DrumLane) l, i).active ? "X" : "."); row << " "; }
+                std::printf ("  info  1-bar loop after FILLS (kick clap snare c-hat): %s\n", row.toRawUTF8());
+            }
+        }
+        check (allChange, "every FILLS press gives a new fill (1, 2, 4 and 8 bars)");
+    }
     // FILLS while playing: look for clicks (sample jumps) and peaks vs the same audio without the press
     auto stats = [] (const juce::AudioBuffer<float>& b, int from, int to, float& peak, float& jump)
     {
@@ -967,6 +990,23 @@ static void diagTests (const juce::File& outDir)
 
 static void presetDump()
 {
+    for (int barsChoice : { 0, 1, 2, 3 })
+    {
+        AutoDrumsAudioProcessor f2;
+        f2.prepareToPlay (44100.0, 512);
+        f2.getApvts().getParameter ("bars")->setValueNotifyingHost (f2.getApvts().getParameter ("bars")->convertTo0to1 ((float) barsChoice));
+        f2.applyCurrentStylePattern();
+        auto all = [&] { juce::String s2; for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = 0; i < 128; ++i) s2 << (f2.getStep ((DrumLane) l, i).active ? "x" : "."); return s2; };
+        int changed[3] {};
+        for (int k = 0; k < 3; ++k)
+        {
+            const auto before = all();
+            f2.applyFills ((int) std::lround (f2.getApvts().getRawParameterValue ("fills")->load()), true);
+            const auto after = all();
+            for (int i = 0; i < before.length(); ++i) changed[k] += before[i] != after[i];
+        }
+        std::printf ("  FILLS on a fresh instance, bars choice %d: steps changed per press %d %d %d\n", barsChoice, changed[0], changed[1], changed[2]);
+    }
     {
         AutoDrumsAudioProcessor fresh;
         fresh.prepareToPlay (44100.0, 512);

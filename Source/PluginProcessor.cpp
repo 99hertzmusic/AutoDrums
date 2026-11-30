@@ -471,8 +471,16 @@ void AutoDrumsAudioProcessor::applyFills (int oldFills, bool newFill)
     checkpoint();
     {
         const juce::ScopedLock lock (engineLock);
-        if (newFill) randomSeed = randomSeed * 1664525u + 1013904223u;
-        addFillsLocked (oldFills, (int) std::lround (apvts.getRawParameterValue ("fills")->load()), newFill ? randomSeed : patternSeed);
+        const int now = (int) std::lround (apvts.getRawParameterValue ("fills")->load());
+        auto snapshot = [&] { juce::String s; for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = 0; i < DrumEngine::maxSteps; ++i) { s << (engine.getStep ((DrumLane) l, i).active ? "x" : "."); } return s; };   // (what you see: on / off)
+        const auto before = snapshot();
+        for (int tries = 0; tries < 12; ++tries)   // every press gives a different fill (a seed can roll the same one)
+        {
+            if (newFill) randomSeed = randomSeed * 1664525u + 1013904223u;
+            addFillsLocked (oldFills, now, newFill ? randomSeed : patternSeed);
+            if (! newFill || snapshot() != before) break;
+            oldFills = now;
+        }
     }
     pushHistory (juce::String ("FILLS ") + styles::fillsName ((int) std::lround (apvts.getRawParameterValue ("fills")->load())));
 }
@@ -492,6 +500,31 @@ void AutoDrumsAudioProcessor::addFillsLocked (int oldFills, int newFills, uint32
     auto p = patternParams();
     const int bars = juce::jlimit (1, DrumEngine::maxBars, p.bars);
     p.seed = seed;
+    auto same0 = [] (const SequencerStep& a, const SequencerStep& b) { return a.active == b.active && (! a.active || std::abs (a.velocity - b.velocity) < 0.001f); };
+    if (bars == 1)
+    {   // 1-bar loop: AUTO never puts a fill in it by itself, but pressing FILLS does (a small one on the last beat).
+        // Made at 2 bars (bar 2 is then a small fill) and copied onto the bar.
+        for (auto& [k, st] : oneBarFillUndo) put (k / DrumEngine::maxSteps, k % DrumEngine::maxSteps, st);
+        oneBarFillUndo.clear();
+        if (newFills == styles::fillsOff) return;
+        mine = grab();
+        p.bars = 2;
+        p.fills = styles::fillsOff;   styles::generate (engine, p);  const auto a0 = grab();
+        p.fills = styles::fillsAuto;  styles::generate (engine, p);  const auto a1 = grab();
+        for (int k = 0; k < N; ++k) put (k / DrumEngine::maxSteps, k % DrumEngine::maxSteps, mine[(size_t) k]);
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+        {
+            if (keepMask.test ((size_t) l)) continue;
+            for (int s = 0; s < DrumEngine::stepsPerBar; ++s)
+            {
+                const int k1 = l * DrumEngine::maxSteps + DrumEngine::stepsPerBar + s, k0 = l * DrumEngine::maxSteps + s;
+                if (same0 (a0[(size_t) k1], a1[(size_t) k1])) continue;
+                oneBarFillUndo.push_back ({ k0, mine[(size_t) k0] });
+                put (l, s, a1[(size_t) k1]);
+            }
+        }
+        return;
+    }
     p.fills = styles::fillsOff;  styles::generate (engine, p);  const auto g0 = grab();
     p.fills = newFills;          styles::generate (engine, p);  const auto g1 = grab();
     for (int k = 0; k < N; ++k) put (k / DrumEngine::maxSteps, k % DrumEngine::maxSteps, mine[(size_t) k]);
