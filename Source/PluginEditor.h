@@ -1,4 +1,5 @@
 #pragma once
+#include <bitset>
 
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
@@ -74,7 +75,12 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override { paintRow = -1; }
+    void mouseUp (const juce::MouseEvent&) override { paintRow = -1; velRow = -1; velStep = -1; repaint(); }
+    void mouseDoubleClick (const juce::MouseEvent&) override;   // on a lane name: rename it
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;   // trackpad: scroll across the bars
+    std::function<void (float)> onScroll;
+    void laneMenu (int row);
+    void renameLane (int row);
     bool isInterestedInDragSource (const SourceDetails& d) override { return d.description.toString().startsWith ("adfile:"); }
     void itemDragEnter (const SourceDetails& d) override { dropRow = rowAt (d.localPosition.y); repaint(); }
     void itemDragMove (const SourceDetails& d) override { if (rowAt (d.localPosition.y) != dropRow) { dropRow = rowAt (d.localPosition.y); repaint(); } }
@@ -84,7 +90,7 @@ public:
     std::vector<DrumLane> lanes;           // what's shown, top to bottom
     int bars = 1;
     float cellW = 34.0f;
-    static constexpr int nameW = 196, headerH = 20;
+    static constexpr int nameW = 220, headerH = 20;   // (220: room for × at the end of every lane)
     int rowH = 25;                         // bigger in FULL VIEW (for videos)
     int rowAt (int y) const { const int r = (y - headerH) / rowH; return y >= headerH && r >= 0 && r < (int) lanes.size() ? r : -1; }
     int contentWidth() const { return nameW + (int) std::ceil (cellW * bars * DrumEngine::stepsPerBar) + 4; }
@@ -96,6 +102,15 @@ private:
     AutoDrumsAudioProcessorEditor& ed;
     int paintRow = -1, dropRow = -1;
     bool paintValue = false;
+    int velRow = -1, velStep = -1;          // Alt-drag (or right-drag) on a hit: its velocity
+    float velStart = 1.0f;
+    std::unique_ptr<juce::TextEditor> nameEditor;
+public:
+    void toggleLaneLock (DrumLane lane);   // the padlock left of a lane name
+    void flash (const juce::String& text);  // a short message over the grid (so a click always shows it did something)
+private:
+    juce::String flashText;
+    juce::uint32 flashUntil = 0;
 };
 
 // A key you can click (saves to the Desktop) or drag straight into the DAW.
@@ -121,6 +136,7 @@ public:
     ~AutoDrumsAudioProcessorEditor() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;   // the ▾ on FILLS
     void resized() override;
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int x, int y) override;
@@ -140,10 +156,19 @@ public:
     bool bigView = false;
     void setBigView (bool on);
     void layoutGrid();
-    void setExtraLanes (int n) { extraLanes = juce::jlimit (0, 4, n); refreshLanes(); }
+    void setExtraLanes (int n) { extraShown.reset(); for (int i = 0; i < juce::jlimit (0, 4, n); ++i) extraShown.set ((size_t) i); refreshLanes(); }
+    void removeLane (DrumLane lane);
+    void resetLanes();   // + LANE → RESET LANES: every built-in lane shows again
+    void setFinderHidden (bool hidden);
+    int gridWidth() const;   // an extra lane: cleared and hidden (UNDO brings the hits back)
+    LaneGrid& laneGrid() { return grid; }
+    juce::String styleScreenName() const { return styleScreen.name; }
+    std::vector<juce::Button*> toolbar() { return { &mutateButton, &undoButton, &redoButton, &historyButton, &clearButton, &fillsButton, &soundsButton, &addLaneButton, &viewButton }; }
 
 private:
     void timerCallback() override;
+    juce::TooltipWindow tooltipWindow { this, 500 };   // hover help on every button (there was no tooltip window, so none ever showed)
+    int footTip = -1;
     void renderBackground();
     void refreshLanes();
     void updateLocks();
@@ -157,14 +182,16 @@ private:
 
     std::unique_ptr<HardwareLookAndFeel> laf;
     DrumLane selectedLane = DrumLane::kick;
-    int extraLanes = 0;
+    std::bitset<4> extraShown;
+    juce::TextButton finderButton { "DRUM FINDER" };   // lit = DRUM FINDER open; click to close / open it
+    juce::String lastFinderStatus;   // which extra lanes you added (+ LANE); a lane with hits always shows
 
     juce::TextButton runButton { "RUN" }, prevStyle { "<" }, nextStyle { ">" }, fillsButton { "AUTO" },
                      presetsButton { "PRESETS" }, randomButton { "RANDOM" }, mutateButton { "MUTATE" },
-                     undoButton { "UNDO" }, redoButton { "REDO" }, historyButton { "HISTORY" }, keepButton { "KEEP" },
-                     soundsButton { "RANDOM SOUNDS" }, addLaneButton { "+ LANE" }, viewButton { "FULL VIEW" },
+                     undoButton { "UNDO" }, redoButton { "REDO" }, historyButton { "HISTORY" },
+                     soundsButton { "RANDOM SOUNDS" }, addLaneButton { "+ LANE" }, clearButton { "CLEAR" }, viewButton { "FULL VIEW" },
                      loadButton { "LOAD FILE" }, licenceButton;
-    StyleScreen styleScreen;
+    StyleScreen styleScreen, bpmScreen;   // bpmScreen: your track's tempo (AutoDrums always plays at it)
     std::array<juce::TextButton, 4> barButtons { juce::TextButton ("1"), juce::TextButton ("2"), juce::TextButton ("4"), juce::TextButton ("8") };
     DragKey midiKey { "MIDI" }, audioKey { "AUDIO" }, stemsKey { "STEMS" }, kitKey { "KIT" };
     juce::Slider amountKnob, densityKnob, variationKnob, outputKnob, swingKnob, pitchKnob, levelKnob, attackKnob, lengthKnob;

@@ -48,10 +48,15 @@ public:
 
     // ── DRUM FINDER (one library per process) ──────────────────────────────
     juce::SharedResourcePointer<df::DrumLibrary> library;
+    bool finderHidden = false;   // DRUM FINDER collapsed (the grid takes the room); saved with the song
 
     // ── Lanes ───────────────────────────────────────────────────────────────
     static const std::vector<DrumLane>& displayLanes();     // the on-screen order
     static juce::String laneName (DrumLane lane);
+    // the name on screen: yours if you renamed the lane (double-click its name), else the default. Saved with the song.
+    juce::String laneTitle (DrumLane lane) const { auto n = customLaneNames[(size_t) lane]; return n.isNotEmpty() ? n : laneName (lane); }
+    void setLaneTitle (DrumLane lane, const juce::String& n) { customLaneNames[(size_t) lane] = n.trim().substring (0, 24); }
+    std::array<juce::String, DrumEngine::laneCount> customLaneNames;
     static int laneCategory (DrumLane lane);                 // the DRUM FINDER category a lane browses
     bool laneLocked (DrumLane lane) const { return isUpgradeLane (lane) && ! ad::gate::newLanes (unlocked.load()); }
 
@@ -80,21 +85,36 @@ public:
     juce::StringArray exportKit (const juce::File& directory);   // KIT: each lane's one-shot + the loop (upgrade)
 
     SequencerStep getStep (DrumLane lane, int step) const { const juce::ScopedLock l (engineLock); return engine.getStep (lane, step); }
+    // The name on the style screen: empty = the style's own name; "Custom" once you edit by hand; your preset's name.
+    juce::String patternName;
+    void markCustom() { if (patternName.isEmpty()) patternName = "Custom"; }
     void setStep (DrumLane lane, int step, bool on)
     {
+        markCustom();
         const juce::ScopedLock l (engineLock);
         if (engine.getStep (lane, step).active != on) engine.toggleStep (lane, step);
     }
     void toggleStep (DrumLane lane, int step) { const juce::ScopedLock l (engineLock); engine.toggleStep (lane, step); }
+    void setStepVelocity (DrumLane lane, int step, float v) { markCustom(); const juce::ScopedLock l (engineLock); engine.setStepVelocity (lane, step, v); }
     // ── Patterns: styles, RANDOM, MUTATE, the per-lane dice, HISTORY ───────
     void randomizeMovementPattern();               // RANDOM: a new roll of the style (locked lanes kept)
+    // FILLS: new fill bars (newFill = a different fill each press), the rest of your pattern kept
+    void applyFills (int oldFills, bool newFill);
+    void clearLane (DrumLane lane);
+    void clearPattern();   // CLEAR: every hit off (locked lanes stay); nothing locked = back to NO PRESET
+    void resizePattern (int oldBars);             // BARS changed: your pattern kept (more bars = it repeats), never re-rolled               // every hit off (UNDO-able)
+    // Fills on top of whatever pattern is there: un-fill the old fill bars (copy the bar before), then add the
+    // generator's fill moves (what its fill bar adds over its own plain bar, same seed). Engine lock held.
+    void addFillsLocked (int oldFills, int newFills, uint32_t seed);
+    void writeClassicHouseLocked();
+    std::vector<std::pair<int, SequencerStep>> oneBarFillUndo;   // 1-bar loop: what the last FILLS press replaced (the next press puts it back first)               // the Classic 4x4 groove, bar for bar (Sam's reference, 30 Nov)
     void applyCurrentStylePattern();               // the style's base pattern (same every time)
     void mutatePattern();                          // MUTATE: a few small edits
     void rollLane (DrumLane lane);                 // the lane's dice
     bool setStyleIndex (int style);                // false = needs the upgrade
     int currentStyleIndex() const;
     styles::Params patternParams() const;
-    int randomSounds (juce::Random& rng);
+    int randomSounds (juce::Random& rng, const std::function<bool (int)>& scope = {});   // scope: the DRUM FINDER folder you picked
     df::Features laneFeatures (DrumLane lane) const;   // the lane's sound, analysed like a DRUM FINDER sound          // RANDOM SOUNDS (upgrade): any matching sound per lane
 
     struct PatternSnap
@@ -102,7 +122,12 @@ public:
         juce::String label;
         int bars = 3, style = 0;
         std::vector<SequencerStep> steps;          // laneCount * maxSteps
+        std::vector<DrumEngine::SampleSlot> kit;   // each lane's sound (shared audio), so UNDO brings a kit back
+        juce::String name;                          // patternName at the time
     };
+    // Before a change (RANDOM, SHUFFLE KIT, ...): saves what you have now if it isn't already the latest history
+    // entry (hand-made edits, sounds picked in DRUM FINDER), so UNDO goes back to exactly that.
+    void checkpoint();
     PatternSnap capturePattern (const juce::String& label) const;
     void restorePattern (const PatternSnap&);
     void pushHistory (const juce::String& label);
@@ -138,8 +163,11 @@ public:
     // SHUFFLE KIT lane locks (kept with the session)
     void toggleKeepLane (int lane) { if (lane >= 0 && lane < DrumEngine::laneCount) keepMask.flip ((size_t) lane); }
     bool isLaneKept (int lane) const { return lane >= 0 && lane < DrumEngine::laneCount && keepMask.test ((size_t) lane); }
+    // the × on a built-in lane hides it (+ LANE brings it back); kept with the session
+    void setLaneHidden (int lane, bool h) { if (lane >= 0 && lane < DrumEngine::laneCount) hiddenMask.set ((size_t) lane, h); }
+    bool isLaneHidden (int lane) const { return lane >= 0 && lane < DrumEngine::laneCount && hiddenMask.test ((size_t) lane); }
     // Picks a matching kick / snare / clap / closed + open hat from DRUM FINDER (upgrade). Returns lanes changed.
-    int shuffleKit (juce::Random& rng);
+    int shuffleKit (juce::Random& rng, const std::function<bool (int)>& scope = {});
 
     void setLanePitch (DrumLane lane, float v)   { const juce::ScopedLock l (engineLock); engine.setLanePitchSemitones (lane, v); }
     void setLaneLevel (DrumLane lane, float v)   { const juce::ScopedLock l (engineLock); engine.setLaneLevelDb (lane, v); }
@@ -168,7 +196,8 @@ private:
     mutable juce::CriticalSection engineLock;
     juce::AudioFormatManager formats;
     uint32_t randomSeed = 1;
-    std::bitset<DrumEngine::laneCount> soloMask, muteMask, keepMask;
+    uint32_t patternSeed = 1;   // the seed of the last whole-pattern roll (FILLS re-rolls only the fill bars with it)
+    std::bitset<DrumEngine::laneCount> soloMask, muteMask, keepMask, hiddenMask;
     std::atomic<double> lastKnownBpm { 130.0 };
 
     // audition voice (under engineLock)

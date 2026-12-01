@@ -55,6 +55,10 @@ public:
 
     // ── Indexing ────────────────────────────────────────────────────────────
     void rescan();
+    // Starts DRUM FINDER (thread + first read of your folders). Nothing touches your sample folders until this
+    // is called: from the plugin window opening or a DRUM FINDER action, never while a host only validates the
+    // plugin (Logic's hidden AU check hung on folder access, 29 Nov 2026). Safe to call any number of times.
+    void start();
     void cancelScan();
     struct Status
     {
@@ -75,7 +79,9 @@ public:
     std::vector<std::pair<int, float>> similarTo (const Snapshot&, const Features& f, int cat, int n, bool unlocked,
                                                   int excludeIdx = -1, juce::int64 excludeSize = -1, const juce::String& excludeName = {}) const;
     struct KitLane { int cat = kick; int current = -1; bool keep = false; };
-    std::vector<int> shuffleKit (const Snapshot&, const std::vector<KitLane>&, bool unlocked, juce::Random&) const;
+    // scope: only sounds it allows (the DRUM FINDER folder you picked); empty = all your folders
+    std::vector<int> shuffleKit (const Snapshot&, const std::vector<KitLane>&, bool unlocked, juce::Random&,
+                                 const std::function<bool (int)>& scope = {}) const;
 
     // ── Favourites, recent, LIVE ────────────────────────────────────────────
     bool isFavourite (const juce::String& path) const;
@@ -111,7 +117,7 @@ private:
     bool cacheLoaded = false;
     juce::File testDir;
 
-    std::atomic<bool> scanning { false }, loaded { false }, cancel { false }, again { false };
+    std::atomic<bool> scanning { false }, loaded { false }, cancel { false }, again { false }, started { false };
     std::atomic<int> found { 0 }, analysed { 0 }, toAnalyse { 0 }, sounds { 0 };
     std::atomic<double> lastSeconds { 0.0 };
 

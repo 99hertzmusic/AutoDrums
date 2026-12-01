@@ -47,6 +47,10 @@ juce_add_binary_data(AutoDrumsAssets
         Resources/DefaultSamples/jungle_hat_closed_tick.wav
         Resources/DefaultSamples/jungle_hat_open_short.wav
         Resources/DefaultSamples/jungle_ride_tip.wav
+        Resources/DefaultSamples/hard_kick_hdv1_1.wav
+        Resources/DefaultSamples/hard_clap_hdv1_2.wav
+        Resources/DefaultSamples/hard_open_hat_hdv1_1.wav
+        Resources/DefaultSamples/hard_donk_plucky_c3.wav
         Resources/Fonts/BarlowCondensed-Bold.ttf
         Resources/Fonts/BarlowCondensed-SemiBold.ttf
         Resources/Fonts/BarlowCondensed-Medium.ttf

@@ -98,11 +98,10 @@ AutoDrumsAudioProcessor::AutoDrumsAudioProcessor()
     }
     loadDefaultSamples();
     {
-        // a new instance: the House starting pattern, 8 bars with fills
+        // a new instance: blank, 1 bar, no preset (Sam, 1 Dec): click steps, press RANDOM, or pick a preset
         setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
-        auto p = patternParams();
-        p.seed = 1u;
-        styles::generate (engine, p);
+        for (int l = 0; l < DrumEngine::laneCount; ++l) engine.clearLaneSteps ((DrumLane) l);
+        patternSeed = styles::preset (0).seed;
         styles::applySwing (engine, 0, keepMask);
     }
     startTimer (2000);
@@ -250,9 +249,10 @@ void AutoDrumsAudioProcessor::stopPreview()
     previewData.reset();
 }
 
-int AutoDrumsAudioProcessor::shuffleKit (juce::Random& rng)
+int AutoDrumsAudioProcessor::shuffleKit (juce::Random& rng, const std::function<bool (int)>& scope)
 {
     if (! ad::gate::shuffleKit (unlocked.load())) return 0;
+    library->start();
     auto snap = library->snapshot();
     const DrumLane lanes[] { DrumLane::kick, DrumLane::snare, DrumLane::clap, DrumLane::closedHat, DrumLane::openHat };
     std::vector<df::DrumLibrary::KitLane> req;
@@ -264,7 +264,8 @@ int AutoDrumsAudioProcessor::shuffleKit (juce::Random& rng)
         k.keep = isLaneKept ((int) l);
         req.push_back (k);
     }
-    const auto picks = library->shuffleKit (*snap, req, unlocked.load(), rng);
+    const auto picks = library->shuffleKit (*snap, req, unlocked.load(), rng, scope);
+    checkpoint();
     int changed = 0;
     for (size_t i = 0; i < picks.size(); ++i)
         if (! req[i].keep && picks[i] >= 0 && picks[i] != req[i].current)
@@ -273,6 +274,7 @@ int AutoDrumsAudioProcessor::shuffleKit (juce::Random& rng)
                 library->addRecent (snap->entries[(size_t) picks[i]].path);
                 ++changed;
             }
+    if (changed > 0) pushHistory ("SHUFFLE KIT");
     return changed;
 }
 
@@ -446,7 +448,8 @@ styles::Params AutoDrumsAudioProcessor::patternParams() const
 
 void AutoDrumsAudioProcessor::randomizeMovementPattern()
 {
-    if (history.empty()) pushHistory ("Start");
+    checkpoint();
+    patternName.clear();
     {
         const juce::ScopedLock lock (engineLock);
         randomSeed = randomSeed * 1664525u + 1013904223u;
@@ -454,26 +457,202 @@ void AutoDrumsAudioProcessor::randomizeMovementPattern()
         auto p = patternParams();
         p.seed = randomSeed;
         styles::generate (engine, p);
+        patternSeed = p.seed;
     }
     pushHistory ("RANDOM " + styles::get (currentStyleIndex()).name + " " + juce::String (juce::roundToInt (apvts.getRawParameterValue ("amount")->load() * 100)) + "%");
 }
 
+// FILLS: change only the fill bars (and the crash after them); the rest of your pattern stays as it is.
+void AutoDrumsAudioProcessor::applyFills (int oldFills, bool newFill)
+{
+    checkpoint();
+    markCustom();
+    {
+        const juce::ScopedLock lock (engineLock);
+        const int now = (int) std::lround (apvts.getRawParameterValue ("fills")->load());
+        auto snapshot = [&] { juce::String s; for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = 0; i < DrumEngine::maxSteps; ++i) { s << (engine.getStep ((DrumLane) l, i).active ? "x" : "."); } return s; };   // (what you see: on / off)
+        const auto before = snapshot();
+        for (int tries = 0; tries < 12; ++tries)   // every press gives a different fill (a seed can roll the same one)
+        {
+            if (newFill) randomSeed = randomSeed * 1664525u + 1013904223u;
+            addFillsLocked (oldFills, now, newFill ? randomSeed : patternSeed);
+            if (! newFill || snapshot() != before) break;
+            oldFills = now;
+        }
+    }
+    pushHistory (juce::String ("FILLS ") + styles::fillsName ((int) std::lround (apvts.getRawParameterValue ("fills")->load())));
+}
+
+void AutoDrumsAudioProcessor::addFillsLocked (int oldFills, int newFills, uint32_t seed)
+{
+    const int N = DrumEngine::laneCount * DrumEngine::maxSteps;
+    auto grab = [&] { std::vector<SequencerStep> v; v.reserve ((size_t) N);
+                      for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = 0; i < DrumEngine::maxSteps; ++i) v.push_back (engine.getStep ((DrumLane) l, i));
+                      return v; };
+    auto put = [&] (int l, int i, const SequencerStep& st)
+    {
+        engine.setStep ((DrumLane) l, i, st.active, st.velocity);
+        if (st.active && st.userVel) engine.setStepVelocity ((DrumLane) l, i, st.velocity);
+    };
+    auto mine = grab();
+    auto p = patternParams();
+    const int bars = juce::jlimit (1, DrumEngine::maxBars, p.bars);
+    p.seed = seed;
+    auto same0 = [] (const SequencerStep& a, const SequencerStep& b) { return a.active == b.active && (! a.active || std::abs (a.velocity - b.velocity) < 0.001f); };
+    if (bars == 1)
+    {   // 1-bar loop: AUTO never puts a fill in it by itself, but pressing FILLS does (a small one on the last beat).
+        // Made at 2 bars (bar 2 is then a small fill) and copied onto the bar.
+        for (auto& [k, st] : oneBarFillUndo) put (k / DrumEngine::maxSteps, k % DrumEngine::maxSteps, st);
+        oneBarFillUndo.clear();
+        if (newFills == styles::fillsOff) return;
+        mine = grab();
+        p.bars = 2;
+        p.fills = styles::fillsOff;   styles::generate (engine, p);  const auto a0 = grab();
+        p.fills = styles::fillsAuto;  styles::generate (engine, p);  const auto a1 = grab();
+        for (int k = 0; k < N; ++k) put (k / DrumEngine::maxSteps, k % DrumEngine::maxSteps, mine[(size_t) k]);
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+        {
+            if (keepMask.test ((size_t) l)) continue;
+            for (int s = 0; s < DrumEngine::stepsPerBar; ++s)
+            {
+                const int k1 = l * DrumEngine::maxSteps + DrumEngine::stepsPerBar + s, k0 = l * DrumEngine::maxSteps + s;
+                if (same0 (a0[(size_t) k1], a1[(size_t) k1])) continue;
+                oneBarFillUndo.push_back ({ k0, mine[(size_t) k0] });
+                put (l, s, a1[(size_t) k1]);
+            }
+        }
+        return;
+    }
+    p.fills = styles::fillsOff;  styles::generate (engine, p);  const auto g0 = grab();
+    p.fills = newFills;          styles::generate (engine, p);  const auto g1 = grab();
+    for (int k = 0; k < N; ++k) put (k / DrumEngine::maxSteps, k % DrumEngine::maxSteps, mine[(size_t) k]);
+    auto same = [] (const SequencerStep& a, const SequencerStep& b) { return a.active == b.active && (! a.active || std::abs (a.velocity - b.velocity) < 0.001f); };
+    const int S = DrumEngine::stepsPerBar;
+    for (int bar = 0; bar < bars; ++bar)
+    {
+        const bool oldF = oldFills != styles::fillsOff && styles::isFillBar (bar, bars, oldFills);
+        const bool newF = newFills != styles::fillsOff && styles::isFillBar (bar, bars, newFills);
+        if (! oldF && ! newF) continue;
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+        {
+            if (keepMask.test ((size_t) l)) continue;
+            for (int s = 0; s < S; ++s)
+            {
+                const int i = bar * S + s, k = l * DrumEngine::maxSteps + i;
+                if (oldF && bar > 0) put (l, i, engine.getStep ((DrumLane) l, i - S));      // the old fill out: the bar before
+                if (newF && ! same (g0[(size_t) k], g1[(size_t) k])) put (l, i, g1[(size_t) k]);   // the new fill's moves in
+            }
+            if ((DrumLane) l == DrumLane::crash && bar + 1 < bars)   // the crash on the bar after a fill
+            {
+                const int i = (bar + 1) * S, k = l * DrumEngine::maxSteps + i;
+                if (newF && ! same (g0[(size_t) k], g1[(size_t) k])) put (l, i, g1[(size_t) k]);
+                else if (oldF && ! newF) engine.setStep (DrumLane::crash, i, false, 0.0f);
+            }
+        }
+    }
+}
+
+void AutoDrumsAudioProcessor::writeClassicHouseLocked()
+{
+    // 1 bar, repeated: kick 4x4, clap 2 + 4, a ghost snare, syncopated closed hats, open hats on the off-beat, one rim
+    struct Row { DrumLane lane; const char* hits; float vel; };
+    static const Row rows[] {
+        { DrumLane::kick,      "X...X...X...X...", 1.0f  },
+        { DrumLane::clap,      "....X.......X...", 0.9f  },
+        { DrumLane::snare,     "......x.........", 0.9f  },   // full, like Sam's reference (it was a hidden 0.45 ghost)
+        { DrumLane::closedHat, "XX.X...X...XX..X", 0.7f  },
+        { DrumLane::openHat,   "..X...X...X...X.", 0.8f  },
+        { DrumLane::rim,       ".............X..", 0.6f  },
+    };
+    const int bars = juce::jlimit (1, DrumEngine::maxBars, patternParams().bars);
+    for (int l = 0; l < DrumEngine::laneCount; ++l)
+        if (! keepMask.test ((size_t) l)) engine.clearLaneSteps ((DrumLane) l);
+    for (auto& r : rows)
+    {
+        if (keepMask.test ((size_t) r.lane)) continue;
+        for (int b = 0; b < bars; ++b)
+            for (int s = 0; s < 16; ++s)
+                if (r.hits[s] != '.')
+                {   // a touch of human feel on the hats (off-beats a bit softer), the rest as written
+                    float v = r.vel;
+                    if (r.lane == DrumLane::closedHat) v = (s % 4 == 0) ? 0.75f : (s % 2 == 0 ? 0.62f : 0.55f);
+                    engine.setStep (r.lane, b * 16 + s, true, v);
+                }
+    }
+    if (! keepMask.test ((size_t) DrumLane::crash)) engine.setStep (DrumLane::crash, 0, true, 0.7f);
+}
+
+void AutoDrumsAudioProcessor::resizePattern (int oldBars)
+{
+    checkpoint();
+    int newBars = 1;
+    {
+        const juce::ScopedLock lock (engineLock);
+        setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
+        newBars = juce::jlimit (1, DrumEngine::maxBars, patternParams().bars);
+        oldBars = juce::jlimit (1, DrumEngine::maxBars, oldBars);
+        const int S = DrumEngine::stepsPerBar;
+        if (newBars > oldBars)
+            for (int l = 0; l < DrumEngine::laneCount; ++l)
+                for (int b = oldBars; b < newBars; ++b)
+                    for (int s = 0; s < S; ++s)
+                    {
+                        const auto st = engine.getStep ((DrumLane) l, (b % oldBars) * S + s);   // your bars, repeated
+                        engine.setStep ((DrumLane) l, b * S + s, st.active, st.velocity);
+                        if (st.active && st.userVel) engine.setStepVelocity ((DrumLane) l, b * S + s, st.velocity);
+                    }
+        oneBarFillUndo.clear();
+    }
+    pushHistory ("BARS " + juce::String (newBars));
+}
+
+void AutoDrumsAudioProcessor::clearLane (DrumLane lane)
+{
+    checkpoint();
+    markCustom();
+    {
+        const juce::ScopedLock lock (engineLock);
+        engine.clearLaneSteps (lane);
+    }
+    pushHistory ("CLEAR " + laneTitle (lane));
+}
+
+void AutoDrumsAudioProcessor::clearPattern()
+{
+    checkpoint();
+    bool anyLocked = false;
+    {
+        const juce::ScopedLock lock (engineLock);
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+        {
+            if (keepMask.test ((size_t) l)) { anyLocked = true; continue; }
+            engine.clearLaneSteps ((DrumLane) l);
+        }
+    }
+    if (anyLocked) markCustom(); else patternName.clear();
+    oneBarFillUndo.clear();
+    pushHistory ("CLEAR");
+}
+
 void AutoDrumsAudioProcessor::applyCurrentStylePattern()
 {
-    if (history.empty()) pushHistory ("Start");
+    checkpoint();
+    patternName.clear();
     {
         const juce::ScopedLock lock (engineLock);
         setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
         auto p = patternParams();
         p.seed = 1u + (juce::uint32) p.style * 1000u;
         styles::generate (engine, p);
+        patternSeed = p.seed;
     }
     pushHistory (styles::get (currentStyleIndex()).name);
 }
 
 void AutoDrumsAudioProcessor::mutatePattern()
 {
-    if (history.empty()) pushHistory ("Start");
+    checkpoint();
+    markCustom();
     {
         const juce::ScopedLock lock (engineLock);
         randomSeed = randomSeed * 1664525u + 1013904223u;
@@ -486,15 +665,32 @@ void AutoDrumsAudioProcessor::mutatePattern()
 
 void AutoDrumsAudioProcessor::rollLane (DrumLane lane)
 {
-    if (history.empty()) pushHistory ("Start");
+    checkpoint();
+    markCustom();
     {
         const juce::ScopedLock lock (engineLock);
-        randomSeed = randomSeed * 1664525u + 1013904223u;
-        auto p = patternParams();
-        p.seed = randomSeed;
-        p.keep.reset();
-        p.onlyLane = (int) lane;
-        styles::generate (engine, p);
+        // A new pattern for this lane only (the sound stays). The dice rolls freer than the knobs (at calm settings
+        // every roll came out the same: Sam, 30 Nov) and keeps rolling until the hits you see change.
+        auto bits = [&] { juce::String b; for (int i = 0; i < DrumEngine::maxSteps; ++i) b << (engine.getStep (lane, i).active ? "x" : "."); return b; };
+        const auto before = bits();
+        std::vector<SequencerStep> mine;
+        for (int i = 0; i < DrumEngine::maxSteps; ++i) mine.push_back (engine.getStep (lane, i));
+        for (int tries = 0; tries < 16; ++tries)
+        {
+            randomSeed = randomSeed * 1664525u + 1013904223u;
+            juce::Random r ((juce::int64) randomSeed);
+            auto p = patternParams();
+            p.seed = randomSeed;
+            p.keep.reset();
+            p.onlyLane = (int) lane;
+            p.amount = juce::jmax (p.amount, 0.55f);
+            p.density = juce::jlimit (0.3f, 0.9f, p.density + (r.nextFloat() - 0.4f) * 0.5f);
+            p.variation = juce::jmin (p.variation, 0.1f);   // (the new pattern repeats bar to bar)
+            styles::generate (engine, p);
+            const auto now = bits();
+            if (now != before && now.containsChar ('x')) break;
+            if (tries == 15) for (int i = 0; i < DrumEngine::maxSteps; ++i) engine.setStep (lane, i, mine[(size_t) i].active, mine[(size_t) i].velocity);
+        }
     }
     pushHistory ("DICE " + laneDisplayName (lane));
 }
@@ -522,19 +718,23 @@ df::Features AutoDrumsAudioProcessor::laneFeatures (DrumLane lane) const
     return df::analyse (mono.data(), n, rate, (double) mono.size() / rate);
 }
 
-int AutoDrumsAudioProcessor::randomSounds (juce::Random& rng)
+int AutoDrumsAudioProcessor::randomSounds (juce::Random& rng, const std::function<bool (int)>& scope)
 {
     if (! ad::gate::randomSounds (unlocked.load()) || ! ad::gate::drumFinder (unlocked.load())) return 0;
+    library->start();
     auto snap = library->snapshot();
+    checkpoint();
     int changed = 0;
     for (auto lane : displayLanes())
     {
         if (isLaneKept ((int) lane) || laneLocked (lane) || ! engine.laneHasActiveSteps (lane)) continue;
-        const auto rows = library->list (*snap, laneCategory (lane), true, {}, df::DrumLibrary::all);
+        auto rows = library->list (*snap, laneCategory (lane), true, {}, df::DrumLibrary::all);
+        if (scope) rows.erase (std::remove_if (rows.begin(), rows.end(), [&] (int i) { return ! scope (i); }), rows.end());
         if (rows.empty()) continue;
         const auto& e = snap->entries[(size_t) rows[(size_t) rng.nextInt ((int) rows.size())]];
         if (loadSample (lane, juce::File (e.path))) { library->addRecent (e.path); ++changed; }
     }
+    if (changed > 0) pushHistory ("RANDOM SOUNDS");
     return changed;
 }
 
@@ -549,7 +749,24 @@ AutoDrumsAudioProcessor::PatternSnap AutoDrumsAudioProcessor::capturePattern (co
     s.steps.reserve ((size_t) DrumEngine::laneCount * DrumEngine::maxSteps);
     for (int l = 0; l < DrumEngine::laneCount; ++l)
         for (int i = 0; i < DrumEngine::maxSteps; ++i) s.steps.push_back (engine.getStep ((DrumLane) l, i));
+    for (int l = 0; l < DrumEngine::laneCount; ++l) s.kit.push_back (engine.getSlot ((DrumLane) l));
+    s.name = patternName;
     return s;
+}
+
+void AutoDrumsAudioProcessor::checkpoint()
+{
+    if (history.empty()) { pushHistory ("Start"); return; }
+    const auto now = capturePattern ("Your edits");
+    const auto& last = history[(size_t) historyPos];
+    bool same = now.bars == last.bars && now.steps.size() == last.steps.size() && now.kit.size() == last.kit.size();
+    for (size_t i = 0; same && i < now.steps.size(); ++i)
+    {
+        const auto &a = now.steps[i], &b = last.steps[i];
+        same = a.active == b.active && (! a.active || (std::abs (a.velocity - b.velocity) < 0.001f && a.userVel == b.userVel));
+    }
+    for (size_t i = 0; same && i < now.kit.size(); ++i) same = now.kit[i].data == last.kit[i].data;
+    if (! same) pushHistory ("Your edits");
 }
 
 void AutoDrumsAudioProcessor::restorePattern (const PatternSnap& s)
@@ -563,7 +780,13 @@ void AutoDrumsAudioProcessor::restorePattern (const PatternSnap& s)
         {
             const auto& st = s.steps[(size_t) (l * DrumEngine::maxSteps + i)];
             engine.setStep ((DrumLane) l, i, st.active, st.velocity);
+            if (st.active && st.userVel) engine.setStepVelocity ((DrumLane) l, i, st.velocity);
         }
+    patternName = s.name;
+    if (s.kit.size() == (size_t) DrumEngine::laneCount)
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+            if (s.kit[(size_t) l].data != nullptr && s.kit[(size_t) l].data != engine.getSlot ((DrumLane) l).data)
+                retire (engine.installSlot ((DrumLane) l, DrumEngine::SampleSlot (s.kit[(size_t) l])));
 }
 
 void AutoDrumsAudioProcessor::pushHistory (const juce::String& label)
@@ -576,6 +799,7 @@ void AutoDrumsAudioProcessor::pushHistory (const juce::String& label)
 
 bool AutoDrumsAudioProcessor::undo()
 {
+    checkpoint();   // keep what you have now (REDO brings it back)
     if (! canUndo()) return false;
     restorePattern (history[(size_t) --historyPos]);
     return true;
@@ -654,13 +878,16 @@ bool AutoDrumsAudioProcessor::applyPreset (int i)
     setParam ("amount", pr.amount);
     setParam ("variation", pr.variation);
     setParam ("fills", (float) pr.fills);
-    if (history.empty()) pushHistory ("Start");
+    checkpoint();
+    patternName.clear();
     {
         const juce::ScopedLock lock (engineLock);
         setPatternBarsFromChoice (barsChoice[juce::jlimit (1, 8, pr.bars)]);
         auto p = patternParams();
         p.seed = pr.seed;
         styles::generate (engine, p);
+        patternSeed = p.seed;
+        if (i == 0) { writeClassicHouseLocked(); addFillsLocked (styles::fillsOff, pr.fills, pr.seed); }   // Classic 4x4: the exact groove + fills
         styles::applySwing (engine, pr.style, keepMask);
     }
     if (pr.kit > 0)
@@ -684,7 +911,18 @@ bool AutoDrumsAudioProcessor::applyPreset (int i)
             { DrumLane::closedHat, BinaryData::jungle_hat_closed_tick_wav, BinaryData::jungle_hat_closed_tick_wavSize, "Classic Hat 01 - Closed Tick" },
             { DrumLane::openHat, BinaryData::jungle_hat_open_short_wav, BinaryData::jungle_hat_open_short_wavSize, "Classic Hat 07 - Open Short" },
             { DrumLane::crash, BinaryData::jungle_ride_tip_wav, BinaryData::jungle_ride_tip_wavSize, "Classic Ride 01 - Tip" } };
-        for (auto& k : pr.kit == 2 ? jungle : house)
+        // Sam's own: House Drums Vol 1 kick / clap / open hat, and the "Plucky" bass from the hard house pack as the donk
+        const std::vector<K> hard {
+            { DrumLane::kick, BinaryData::hard_kick_hdv1_1_wav, BinaryData::hard_kick_hdv1_1_wavSize, "Kick 1 (House Drums Vol 1)" },
+            { DrumLane::clap, BinaryData::hard_clap_hdv1_2_wav, BinaryData::hard_clap_hdv1_2_wavSize, "Clap 2 (House Drums Vol 1)" },
+            { DrumLane::openHat, BinaryData::hard_open_hat_hdv1_1_wav, BinaryData::hard_open_hat_hdv1_1_wavSize, "Open Hat 1 (House Drums Vol 1)" },
+            { DrumLane::closedHat, BinaryData::closed_hat_crispy_808_b_wav, BinaryData::closed_hat_crispy_808_b_wavSize, "Closed Hat - Crispy 808 - B" },
+            { DrumLane::snare, BinaryData::snare_garagey_ds_wav, BinaryData::snare_garagey_ds_wavSize, "Snare - Garagey - D#" },
+            { DrumLane::crash, BinaryData::crash_909_long_b_wav, BinaryData::crash_909_long_b_wavSize, "Crash - 909 Long - B" },
+            { DrumLane::tom, pr.style == 14 ? BinaryData::hard_donk_plucky_c3_wav : BinaryData::tom_99hz_low_wav,
+                             pr.style == 14 ? BinaryData::hard_donk_plucky_c3_wavSize : BinaryData::tom_99hz_low_wavSize,
+                             pr.style == 14 ? "Donk - Plucky - C3 (Hard House pack)" : "Tom - 99Hertz Low Echo" } };
+        for (auto& k : pr.kit == 3 ? hard : pr.kit == 2 ? jungle : house)
             if (! isLaneKept ((int) k.lane))
                 engine.loadSampleFromMemory (k.lane, k.data, (size_t) k.size, k.name);
     }
@@ -692,6 +930,7 @@ bool AutoDrumsAudioProcessor::applyPreset (int i)
     // a matching kit from DRUM FINDER (upgrade): the preset's search per main lane, then the dice vary it
     if (juce::String (pr.kitSearch).isNotEmpty() && ad::gate::drumFinder (unlocked.load()))
     {
+        library->start();
         auto snap = library->snapshot();
         juce::Random rng ((juce::int64) pr.seed);
         for (auto lane : { DrumLane::kick, DrumLane::clap, DrumLane::snare, DrumLane::closedHat, DrumLane::openHat, DrumLane::rim, DrumLane::shaker, DrumLane::percussion })
@@ -723,15 +962,16 @@ bool AutoDrumsAudioProcessor::saveUserPreset (const juce::String& name)
 {
     if (! ad::gate::userPresets (unlocked.load()) || name.trim().isEmpty()) return false;
     userPresetDir().createDirectory();
+    patternName = name.trim();   // your preset's name on the screen (and inside the file)
     return exportTemplatePackage (userPresetDir().getChildFile (juce::File::createLegalFileName (name.trim()) + ".autodrums"));
 }
 
 bool AutoDrumsAudioProcessor::loadUserPreset (const juce::File& f)
 {
     if (! ad::gate::userPresets (unlocked.load())) return false;
-    if (history.empty()) pushHistory ("Start");
+    checkpoint();
     const bool ok = importTemplatePackage (f);
-    if (ok) pushHistory ("PRESET " + f.getFileNameWithoutExtension());
+    if (ok) { patternName = f.getFileNameWithoutExtension(); pushHistory ("PRESET " + f.getFileNameWithoutExtension()); }
     return ok;
 }
 
@@ -831,12 +1071,13 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
             samples->setAttribute (laneId (drumLane), samplePath);
         }
 
-        juce::String bits;
+        juce::String bits, userBits;
         juce::String velocities;
         for (auto step = 0; step < DrumEngine::maxSteps; ++step)
         {
             const auto s = engine.getStep (drumLane, step);
             bits << (s.active ? "1" : "0");
+            userBits << (s.active && s.userVel ? "1" : "0");
             velocities << juce::String (s.velocity, 3);
             if (step != DrumEngine::maxSteps - 1)
                 velocities << ",";
@@ -846,6 +1087,8 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         laneXml->setAttribute ("id", laneId (drumLane));
         laneXml->setAttribute ("steps", bits);
         laneXml->setAttribute ("velocities", velocities);
+        if (userBits.containsChar ('1')) laneXml->setAttribute ("userVel", userBits);
+        if (customLaneNames[(size_t) drumLane].isNotEmpty()) laneXml->setAttribute ("name", customLaneNames[(size_t) drumLane]);
         laneXml->setAttribute ("pitch", engine.getLanePitchSemitones (drumLane));
         laneXml->setAttribute ("level", engine.getLaneLevelDb (drumLane));
         laneXml->setAttribute ("swing", engine.getLaneSwing (drumLane));
@@ -864,6 +1107,13 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         keepBits << (keepMask.test ((size_t) lane) ? "1" : "0");
     }
     xml->setAttribute ("keepMask", keepBits);
+    {
+        juce::String hid;
+        for (int lane = 0; lane < DrumEngine::laneCount; ++lane) hid << (hiddenMask.test ((size_t) lane) ? "1" : "0");
+        xml->setAttribute ("hiddenLanes", hid);
+    }
+    xml->setAttribute ("finderHidden", finderHidden);
+    xml->setAttribute ("patternName", patternName);
 
     xml->setAttribute ("soloMask", soloBits);
     xml->setAttribute ("soloLane", firstSoloLane (soloMask));
@@ -948,9 +1198,15 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
         engine.setMuteMask (muteMask);
 
         keepMask.reset();
+        finderHidden = xml->getBoolAttribute ("finderHidden", false);
+        patternName = xml->getStringAttribute ("patternName");
         const auto keepBits = xml->getStringAttribute ("keepMask");
         for (int lane = 0; lane < DrumEngine::laneCount && lane < keepBits.length(); ++lane)
             keepMask.set ((size_t) lane, keepBits[(int) lane] == '1');
+        hiddenMask.reset();
+        const auto hid = xml->getStringAttribute ("hiddenLanes");
+        for (int lane = 0; lane < DrumEngine::laneCount && lane < hid.length(); ++lane)
+            hiddenMask.set ((size_t) lane, hid[lane] == '1');
 
         if (auto* samples = xml->getChildByName ("samples"))
         {
@@ -1004,6 +1260,7 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
                     continue;
 
                 const auto bits = laneXml->getStringAttribute ("steps");
+                const auto userBits = laneXml->getStringAttribute ("userVel");
                 juce::StringArray velocities;
                 velocities.addTokens (laneXml->getStringAttribute ("velocities"), ",", "");
 
@@ -1012,7 +1269,9 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
                     const auto active = step < bits.length() && bits[(int) step] == '1';
                     const auto velocity = step < velocities.size() ? (float) velocities[step].getDoubleValue() : 0.75f;
                     engine.setStep (lane, step, active, velocity);
+                    if (active && step < userBits.length() && userBits[(int) step] == '1') engine.setStepVelocity (lane, step, velocity);
                 }
+                customLaneNames[(size_t) lane] = laneXml->getStringAttribute ("name");
 
                 engine.setLanePitchSemitones (lane, (float) laneXml->getDoubleAttribute ("pitch", 0.0));
                 engine.setLaneLevelDb (lane, (float) laneXml->getDoubleAttribute ("level", 0.0));
@@ -1040,6 +1299,15 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
             for (auto l : { DrumLane::rim, DrumLane::shaker, DrumLane::tom })
                 for (int step = 0; step < DrumEngine::maxSteps; ++step)
                     engine.setStep (l, step, false, 0.0f);
+    }
+    {   // which saved settings a host handed us (Sam saw 8 bars on what he thought was a new instance): one line per restore
+        auto log = df::DrumLibrary::dataDir().getChildFile ("host-state.log");
+        if (log.getSize() > 20000) log.deleteFile();
+        int hits = 0;
+        for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = 0; i < DrumEngine::maxSteps; ++i) hits += engine.getStep ((DrumLane) l, i).active ? 1 : 0;
+        log.appendText (juce::Time::getCurrentTime().toString (true, true) + "  " + juce::PluginHostType().getHostDescription()
+                        + "  restored saved settings: " + juce::String (currentBars()) + " bars, " + juce::String (hits) + " hits, "
+                        + juce::String (sizeInBytes) + " bytes\n");
     }
 }
 
@@ -1075,16 +1343,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoDrumsAudioProcessor::cre
         juce::ParameterID { "generator", 1 }, "Generator", true));
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "bars", 1 }, "Bars", juce::StringArray { "1", "2", "4", "8" }, 3));
+        juce::ParameterID { "bars", 1 }, "Bars", juce::StringArray { "1", "2", "4", "8" }, 0));   // a new instance opens on 1 bar (Sam, 1 Dec)
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "swing", 1 }, "Swing", juce::NormalisableRange<float> (0.0f, 0.65f, 0.01f), 0.18f));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "density", 1 }, "Density", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.72f));
+        juce::ParameterID { "density", 1 }, "Density", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.52f));   // = Classic 4x4 (Sam, 30 Nov: a new instance was far too busy)
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "variation", 1 }, "Variation", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.25f));
+        juce::ParameterID { "variation", 1 }, "Variation", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.05f));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "output", 1 }, "Output", juce::NormalisableRange<float> (-24.0f, 6.0f, 0.1f), -6.0f));
@@ -1092,11 +1360,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoDrumsAudioProcessor::cre
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "style", 2 }, "Style", juce::StringArray { "House", "Speed Garage", "UK Garage 2-Step", "Tech House", "Deep / Minimal",
                                                                      "Breaks", "Jungle Rollers", "Jungle Choppy Break", "Jungle Steppers",
-                                                                     "Hard House", "Afro House", "Disco / R&B", "Jungle Rollers Classic", "UK Garage 4x4" }, 0));
+                                                                     "Hard House", "Afro House", "Disco / R&B", "Jungle Rollers Classic", "UK Garage 4x4",
+                                                                     "Hard Bounce", "Hard Dance / Trance" }, 0));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "amount", 2 }, "Random Amount", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.35f));
+        juce::ParameterID { "amount", 2 }, "Random Amount", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.10f));
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "fills", 2 }, "Fills", juce::StringArray { "Off", "Every 4", "Every 8", "Auto" }, 3));
+        juce::ParameterID { "fills", 2 }, "Fills", juce::StringArray { "Off", "Every 4", "Every 8", "Auto" }, 0));   // fills off until you ask for them (Sam, 1 Dec)
 
     return { params.begin(), params.end() };
 }
