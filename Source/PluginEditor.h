@@ -105,6 +105,12 @@ private:
     int velRow = -1, velStep = -1;          // Alt-drag (or right-drag) on a hit: its velocity
     float velStart = 1.0f;
     std::unique_ptr<juce::TextEditor> nameEditor;
+public:
+    void toggleLaneLock (DrumLane lane);   // the padlock left of a lane name
+    void flash (const juce::String& text);  // a short message over the grid (so a click always shows it did something)
+private:
+    juce::String flashText;
+    juce::uint32 flashUntil = 0;
 };
 
 // A key you can click (saves to the Desktop) or drag straight into the DAW.
@@ -153,6 +159,7 @@ public:
     void removeLane (DrumLane lane);
     void setFinderHidden (bool hidden);
     int gridWidth() const;   // an extra lane: cleared and hidden (UNDO brings the hits back)
+    LaneGrid& laneGrid() { return grid; }
 
 private:
     void timerCallback() override;
@@ -175,7 +182,7 @@ private:
 
     juce::TextButton runButton { "RUN" }, prevStyle { "<" }, nextStyle { ">" }, fillsButton { "AUTO" },
                      presetsButton { "PRESETS" }, randomButton { "RANDOM" }, mutateButton { "MUTATE" },
-                     undoButton { "UNDO" }, redoButton { "REDO" }, historyButton { "HISTORY" }, keepButton { "KEEP" },
+                     undoButton { "UNDO" }, redoButton { "REDO" }, historyButton { "HISTORY" },
                      soundsButton { "RANDOM SOUNDS" }, addLaneButton { "+ LANE" }, viewButton { "FULL VIEW" },
                      loadButton { "LOAD FILE" }, licenceButton;
     StyleScreen styleScreen;

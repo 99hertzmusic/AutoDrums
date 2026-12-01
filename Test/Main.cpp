@@ -878,6 +878,21 @@ static void diagTests (const juce::File& outDir)
     p.shuffleKit (rng);
     const auto after = steps();
     int diff = 0; { juce::StringArray a, b; a.addTokens (before, ",", ""); b.addTokens (after, ",", ""); for (int i = 0; i < a.size(); ++i) if (a[i] != b[i]) ++diff; }
+    {   // the lane lock (was KEEP, Sam 1 Dec): every button leaves a locked lane alone
+        auto lane = [&] (DrumLane l) { juce::String b; for (int i = 0; i < 128; ++i) { auto st = p.getStep (l, i); b << (st.active ? juce::String (juce::roundToInt (st.velocity * 99)) : juce::String ("-")) << ","; } return b; };
+        if (! p.isLaneKept ((int) DrumLane::kick)) p.toggleKeepLane ((int) DrumLane::kick);
+        const auto k0 = lane (DrumLane::kick);
+        const auto kickSound = p.getLoadedSampleName (DrumLane::kick);
+        p.randomizeMovementPattern();  const bool r1 = lane (DrumLane::kick) == k0;
+        p.mutatePattern();             const bool r2 = lane (DrumLane::kick) == k0;
+        p.applyFills ((int) std::lround (p.getApvts().getRawParameterValue ("fills")->load()), true);
+                                       const bool r3 = lane (DrumLane::kick) == k0;
+        juce::Random rr (9); p.shuffleKit (rr);
+        const bool r4 = lane (DrumLane::kick) == k0 && p.getLoadedSampleName (DrumLane::kick) == kickSound;
+        std::printf ("  lock: random %d mutate %d fills %d shuffle %d\n", r1, r2, r3, r4);
+        check (r1 && r2 && r3 && r4, "a locked lane survives RANDOM, MUTATE, FILLS and SHUFFLE KIT (hits and sound)");
+        p.toggleKeepLane ((int) DrumLane::kick);
+    }
     check (diff == 0, "SHUFFLE KIT leaves the pattern alone (" + juce::String (diff) + " steps changed)");
 
     // FILLS: adds a fill / a new fill; bars without a fill keep your pattern exactly
@@ -1126,6 +1141,14 @@ static void snapshots (const juce::File& outDir)
         render (p, head, 0.7);
         pump (200);
         save (*ed, outDir.getChildFile ("3 main view (licensed).png"));
+        {   // the lane lock (was KEEP): padlock + message
+            if (p.isLaneKept ((int) DrumLane::kick)) p.toggleKeepLane ((int) DrumLane::kick);
+            ed->laneGrid().toggleLaneLock (DrumLane::kick);
+            pump (100);
+            save (*ed, outDir.getChildFile ("3b lane locked.png"), ed->laneGrid().getBounds().expanded (4));
+            check (p.isLaneKept ((int) DrumLane::kick), "padlock click locks the lane");
+            ed->laneGrid().toggleLaneLock (DrumLane::kick);
+        }
         ed->selectLane (DrumLane::kick);
         ed->finder.showSimilar (p.getSamplePath (DrumLane::kick));
         pump (200);

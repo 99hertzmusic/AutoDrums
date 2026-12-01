@@ -108,11 +108,12 @@ inline void drawScrew (juce::Graphics& g, juce::Point<float> c, float angle)
     g.fillPath (slot, juce::AffineTransform::rotation (angle).translated (c));
 }
 
-inline void padlock (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c)
+inline void padlock (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c, bool open = false)
 {
     auto body = r.removeFromBottom (r.getHeight() * 0.58f);
-    juce::Path shackle;
-    shackle.addCentredArc (body.getCentreX(), body.getY(), body.getWidth() * 0.3f, r.getHeight() * 0.85f, 0,
+    juce::Path shackle;   // open = the shackle lifted and swung right
+    shackle.addCentredArc (body.getCentreX() + (open ? body.getWidth() * 0.32f : 0.0f), body.getY() - (open ? 2.5f : 0.0f),
+                           body.getWidth() * 0.3f, r.getHeight() * 0.85f, 0,
                            -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
     g.setColour (c);
     g.strokePath (shackle, juce::PathStrokeType (1.4f));
