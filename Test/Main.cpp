@@ -510,6 +510,7 @@ static void engineTests()
     p.setPlayHead (&head);
     p.prepareToPlay (44100.0, 512);
     setUnlocked (p, false);
+    p.applyCurrentStylePattern();   // (a new instance opens blank: give it the style's groove)
     auto out = render (p, head, 4.0);
     check (finite (out) && peakOf (out) > 0.05f && peakOf (out) < 4.0f, "2 bars render, finite, audible (peak " + juce::String (peakOf (out), 2) + ")");
 
@@ -878,14 +879,15 @@ static void diagTests (const juce::File& outDir)
     p.shuffleKit (rng);
     const auto after = steps();
     int diff = 0; { juce::StringArray a, b; a.addTokens (before, ",", ""); b.addTokens (after, ",", ""); for (int i = 0; i < a.size(); ++i) if (a[i] != b[i]) ++diff; }
-    {   // a new instance opens on 1 bar, the plain Classic groove, no fill (Sam, 1 Dec)
+    {   // a new instance opens blank on 1 bar, no preset (Sam, 1 Dec)
         AutoDrumsAudioProcessor fresh;
         fresh.prepareToPlay (44100.0, 512);
         int kicks = 0, claps = 0, lateKick = 0;
         for (int s2 = 0; s2 < 16; ++s2) { kicks += fresh.getStep (DrumLane::kick, s2).active; claps += fresh.getStep (DrumLane::clap, s2).active; }
         for (int s2 = 16; s2 < 128; ++s2) lateKick += fresh.getStep (DrumLane::kick, s2).active;
-        std::printf ("  new instance: %d bar(s), %d kicks, %d claps\n", fresh.currentBars(), kicks, claps);
-        check (fresh.currentBars() == 1 && kicks == 4 && claps == 2, "a new instance opens on 1 bar of the classic house groove");
+        int all = 0; for (int l = 0; l < DrumEngine::laneCount; ++l) for (int s2 = 0; s2 < 128; ++s2) all += fresh.getStep ((DrumLane) l, s2).active;
+        std::printf ("  new instance: %d bar(s), %d hits (%d kicks, %d claps, %d later)\n", fresh.currentBars(), all, kicks, claps, lateKick);
+        check (fresh.currentBars() == 1 && all == 0 && fresh.patternName.isEmpty(), "a new instance opens blank on 1 bar, no preset");
     }
     {   // the lane lock (was KEEP, Sam 1 Dec): every button leaves a locked lane alone
         auto lane = [&] (DrumLane l) { juce::String b; for (int i = 0; i < 128; ++i) { auto st = p.getStep (l, i); b << (st.active ? juce::String (juce::roundToInt (st.velocity * 99)) : juce::String ("-")) << ","; } return b; };
@@ -1235,6 +1237,7 @@ static void snapshots (const juce::File& outDir)
             save (*ed, outDir.getChildFile ("7b DRUM FINDER blank.png"), ed->finder.getBounds().expanded (8));
             ed->finder.showAll();
 
+            if (! p.getStep (DrumLane::kick, 0).active) p.toggleStep (DrumLane::kick, 0);   // (a new instance opens blank)
             int hit = -1;
             for (int s = 0; s < 16; ++s) if (p.getStep (DrumLane::kick, s).active) { hit = s; break; }
             check (hit >= 0, "kick has a hit to turn down");

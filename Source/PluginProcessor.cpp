@@ -98,14 +98,10 @@ AutoDrumsAudioProcessor::AutoDrumsAudioProcessor()
     }
     loadDefaultSamples();
     {
-        // a new instance: the House starting pattern on 1 bar (no fill until you ask for one)
+        // a new instance: blank, 1 bar, no preset (Sam, 1 Dec): click steps, press RANDOM, or pick a preset
         setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
-        auto p = patternParams();
-        p.seed = styles::preset (0).seed;   // the Classic 4x4 preset's groove (its knobs are the defaults)
-        styles::generate (engine, p);
-        patternSeed = p.seed;
-        writeClassicHouseLocked();
-        if (p.bars > 1) addFillsLocked (styles::fillsOff, p.fills, p.seed);
+        for (int l = 0; l < DrumEngine::laneCount; ++l) engine.clearLaneSteps ((DrumLane) l);
+        patternSeed = styles::preset (0).seed;
         styles::applySwing (engine, 0, keepMask);
     }
     startTimer (2000);
@@ -1277,6 +1273,15 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
             for (auto l : { DrumLane::rim, DrumLane::shaker, DrumLane::tom })
                 for (int step = 0; step < DrumEngine::maxSteps; ++step)
                     engine.setStep (l, step, false, 0.0f);
+    }
+    {   // which saved settings a host handed us (Sam saw 8 bars on what he thought was a new instance): one line per restore
+        auto log = df::DrumLibrary::dataDir().getChildFile ("host-state.log");
+        if (log.getSize() > 20000) log.deleteFile();
+        int hits = 0;
+        for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = 0; i < DrumEngine::maxSteps; ++i) hits += engine.getStep ((DrumLane) l, i).active ? 1 : 0;
+        log.appendText (juce::Time::getCurrentTime().toString (true, true) + "  " + juce::PluginHostType().getHostDescription()
+                        + "  restored saved settings: " + juce::String (currentBars()) + " bars, " + juce::String (hits) + " hits, "
+                        + juce::String (sizeInBytes) + " bytes\n");
     }
 }
 
