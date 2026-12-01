@@ -934,8 +934,15 @@ void AutoDrumsAudioProcessorEditor::updateLocks()
     const juce::String bpmText = juce::String (sd.bpm) + " BPM";   // the style's home tempo (Sam, 1 Dec: back under the name)
     // your own pattern / preset: its name big, the style it came from small (Sam, 1 Dec)
     const bool own = proc.patternName.isNotEmpty();
-    const juce::String bigName = own ? proc.patternName.toUpperCase() : sd.name.toUpperCase();
-    const juce::String sub = own ? sd.name.toUpperCase() + "   " + bpmText : bpmText + "   " + juce::String (sd.swingPct, 0) + "% SWING";
+    bool blank = ! own;   // nothing in the grid and no name: say so (Sam, 1 Dec: "HOUSE" read as a preset that had loaded)
+    if (blank)
+    {
+        const juce::ScopedLock l (proc.getEngineLock());
+        for (int ln = 0; ln < DrumEngine::laneCount && blank; ++ln) blank = ! proc.getEngine().laneHasActiveSteps ((DrumLane) ln);
+    }
+    const juce::String bigName = blank ? juce::String ("NO PRESET") : own ? proc.patternName.toUpperCase() : sd.name.toUpperCase();
+    const juce::String sub = blank ? juce::String ("CLICK FOR PRESETS")
+                           : own ? sd.name.toUpperCase() + "   " + bpmText : bpmText + "   " + juce::String (sd.swingPct, 0) + "% SWING";
     if (styleScreen.name != bigName || styleScreen.locked != ! ad::gate::style (style, u) || styleScreen.sub != sub)
     {
         styleScreen.name = bigName; styleScreen.sub = sub; styleScreen.locked = ! ad::gate::style (style, u);

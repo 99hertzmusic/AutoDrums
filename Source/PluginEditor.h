@@ -161,6 +161,7 @@ public:
     void setFinderHidden (bool hidden);
     int gridWidth() const;   // an extra lane: cleared and hidden (UNDO brings the hits back)
     LaneGrid& laneGrid() { return grid; }
+    juce::String styleScreenName() const { return styleScreen.name; }
 
 private:
     void timerCallback() override;

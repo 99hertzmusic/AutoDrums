@@ -1183,6 +1183,20 @@ static void snapshots (const juce::File& outDir)
             auto f = outDir.getChildFile ("3c history menu.png"); f.deleteFile();
             juce::FileOutputStream fo (f); juce::PNGImageFormat().writeImageToStream (img, fo);
         }
+        {   // a blank AutoDrums says NO PRESET (not the style name, which read as a loaded preset)
+            AutoDrumsAudioProcessor fresh;
+            fresh.prepareToPlay (44100.0, 512);
+            std::unique_ptr<AutoDrumsAudioProcessorEditor> fe (dynamic_cast<AutoDrumsAudioProcessorEditor*> (fresh.createEditor()));
+            pump (200);
+            save (*fe, outDir.getChildFile ("0 new instance.png"));
+            fresh.toggleStep (DrumLane::kick, 0);
+            pump (200);
+            check (fe->styleScreenName() != "NO PRESET", "a step in: the screen leaves NO PRESET");
+            fresh.toggleStep (DrumLane::kick, 0);
+            pump (200);
+            check (fe->styleScreenName() == "NO PRESET", "a new instance shows NO PRESET");
+            fresh.editorBeingDeleted (fe.get());
+        }
         {   // an added lane shows a × that removes it (Sam, 1 Dec)
             p.getEngine().setStep (DrumLane::extra1, 0, true, 0.8f);
             ed->laneChanged();
