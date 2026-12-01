@@ -420,6 +420,7 @@ void FinderPanel::folderRowMenu (int i)
     m.addItem (4, juce::String ("Also scan my whole disk") + (ad::gate::diskScan (u) ? "" : "   (upgrade)"), true, u && proc.library->diskScan());
     if (proc.library->status().scanning) m.addItem (5, "Stop reading");
     juce::Component::SafePointer<FinderPanel> safe (this);
+    m.setLookAndFeel (&getLookAndFeel());
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (r.r)), [safe, r] (int res)
     {
         if (safe == nullptr || res == 0) return;

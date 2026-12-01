@@ -291,6 +291,75 @@ public:
         g.drawText (b.getButtonText(), r.withTrimmedTop (lamp.getBottom() - r.getY()), juce::Justification::centred);
     }
 
+    // ── menus (HISTORY, FILLS, lane, folder, presets): the plugin's dark panel, condensed type, green accent ──
+    juce::Font getPopupMenuFont() override { return Fonts::silkSemi (16.0f, 0.06f); }
+    int getPopupMenuBorderSize() override { return 6; }
+    void drawPopupMenuBackground (juce::Graphics& g, int w, int h) override
+    {
+        g.fillAll (Pal::panelBot);
+        g.setColour (Pal::lampOff);
+        g.drawRect (0, 0, w, h, 1);
+    }
+    void getIdealPopupMenuItemSize (const juce::String& text, bool isSeparator, int, int& idealW, int& idealH) override
+    {
+        if (isSeparator) { idealW = 50; idealH = 9; return; }
+        idealH = 28;
+        idealW = (int) std::ceil (juce::GlyphArrangement::getStringWidth (getPopupMenuFont(), text)) + 60;
+    }
+    void drawPopupMenuSectionHeader (juce::Graphics& g, const juce::Rectangle<int>& area, const juce::String& name) override
+    {
+        g.setFont (Fonts::silkBold (12.5f, 0.22f));
+        g.setColour (Pal::silkLo);
+        g.drawFittedText (name.toUpperCase(), area.withTrimmedLeft (14).withTrimmedBottom (3), juce::Justification::bottomLeft, 1);
+    }
+    void drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted,
+                            bool isTicked, bool hasSubMenu, const juce::String& text, const juce::String& shortcut,
+                            const juce::Drawable*, const juce::Colour* textColour) override
+    {
+        if (isSeparator)
+        {
+            g.setColour (Pal::lampOff);
+            g.fillRect (area.reduced (10, 0).withHeight (1).withCentre (area.getCentre()));
+            return;
+        }
+        auto r = area.toFloat().reduced (4.0f, 1.0f);
+        const bool hot = isHighlighted && isActive;
+        if (hot)
+        {
+            g.setColour (Pal::accent.withAlpha (0.13f));
+            g.fillRoundedRectangle (r, 4.0f);
+            g.setColour (Pal::accent.withAlpha (0.8f));
+            g.fillRoundedRectangle (r.withWidth (3.0f), 1.5f);
+        }
+        if (isTicked)   // the current one: a lit lamp
+        {
+            const auto c = juce::Point<float> (r.getX() + 13.0f, r.getCentreY());
+            g.setColour (Pal::accent.withAlpha (0.3f)); g.fillEllipse (c.x - 5.0f, c.y - 5.0f, 10.0f, 10.0f);
+            g.setColour (Pal::accent);                  g.fillEllipse (c.x - 3.0f, c.y - 3.0f, 6.0f, 6.0f);
+        }
+        juce::Colour col = ! isActive ? Pal::silkLo.withAlpha (0.55f)
+                         : hot ? Pal::silk
+                         : isTicked ? Pal::accent
+                         : (textColour != nullptr ? *textColour : Pal::silkMid);
+        g.setColour (col);
+        g.setFont (getPopupMenuFont());
+        auto t = r.withTrimmedLeft (26.0f).withTrimmedRight (hasSubMenu ? 22.0f : 10.0f);
+        g.drawFittedText (text, t.toNearestInt(), juce::Justification::centredLeft, 1, 0.85f);
+        if (shortcut.isNotEmpty())
+        {
+            g.setColour (Pal::silkLo);
+            g.drawText (shortcut, t, juce::Justification::centredRight);
+        }
+        if (hasSubMenu)
+        {
+            const float x = r.getRight() - 14.0f, y = r.getCentreY();
+            juce::Path chev;
+            chev.startNewSubPath (x - 2.5f, y - 4.5f); chev.lineTo (x + 2.0f, y); chev.lineTo (x - 2.5f, y + 4.5f);
+            g.setColour (hot ? Pal::accent : Pal::silkLo);
+            g.strokePath (chev, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+    }
+
 private:
     std::map<int, juce::Image> bodies;
 };

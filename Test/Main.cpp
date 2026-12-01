@@ -1141,6 +1141,29 @@ static void snapshots (const juce::File& outDir)
         render (p, head, 0.7);
         pump (200);
         save (*ed, outDir.getChildFile ("3 main view (licensed).png"));
+        {   // the menus wear the plugin look (Sam, 1 Dec): a mock HISTORY menu drawn with the editor's look-and-feel
+            auto& lf = ed->getLookAndFeel();
+            const int W2 = 300, rowH2 = 28;
+            struct It { const char* t; int kind; bool tick, sub, active; };   // kind 0 item, 1 header, 2 separator
+            const It items[] = { { "Last patterns (newest first)", 1, false, false, true }, { "5.  DICE SHAKER", 0, false, false, true },
+                                 { "4.  MUTATE", 0, true, false, true }, { "3.  FILLS AUTO", 0, false, false, true }, { "2.  RANDOM", 0, false, false, true },
+                                 { "1.  Start", 0, false, false, true }, { "", 2, false, false, true }, { "KEPT (3)", 0, false, true, true }, { "Nothing yet", 0, false, false, false } };
+            const int H2 = 12 + 8 * rowH2 + 9;
+            juce::Image img (juce::Image::ARGB, W2 * 2, H2 * 2, true);
+            { juce::Graphics g (img); g.addTransform (juce::AffineTransform::scale (2.0f));
+              lf.drawPopupMenuBackground (g, W2, H2);
+              int y = 6;
+              for (auto& it : items)
+              {
+                  const int h = it.kind == 2 ? 9 : rowH2;
+                  const juce::Rectangle<int> r (6, y, W2 - 12, h);
+                  if (it.kind == 1) lf.drawPopupMenuSectionHeader (g, r, it.t);
+                  else lf.drawPopupMenuItem (g, r, it.kind == 2, it.active, std::string (it.t) == "3.  FILLS AUTO", it.tick, it.sub, it.t, {}, nullptr, nullptr);
+                  y += h;
+              } }
+            auto f = outDir.getChildFile ("3c history menu.png"); f.deleteFile();
+            juce::FileOutputStream fo (f); juce::PNGImageFormat().writeImageToStream (img, fo);
+        }
         {   // the lane lock (was KEEP): padlock + message
             if (p.isLaneKept ((int) DrumLane::kick)) p.toggleKeepLane ((int) DrumLane::kick);
             ed->laneGrid().toggleLaneLock (DrumLane::kick);

@@ -439,6 +439,7 @@ void LaneGrid::laneMenu (int r)
     m.addItem (2, "Clear its hits");
     if (extra) m.addItem (3, "Remove lane");
     juce::Component::SafePointer<LaneGrid> safe (this);
+    m.setLookAndFeel (&getLookAndFeel());
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (0, headerH + r * rowH, nameW, rowH))),
                      [safe, r, lane] (int res)
     {
@@ -581,6 +582,7 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
             juce::PopupMenu m;
             for (int f = 0; f < styles::numFillModes; ++f) m.addItem (100 + f, f == styles::fillsOff ? juce::String ("No fills") : juce::String (styles::fillsName (f)), true, f == old);
             juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+            m.setLookAndFeel (&getLookAndFeel());
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fillsButton), [safe, setMode] (int r)
             {
                 if (safe != nullptr && r >= 100) setMode (r - 100, r - 100 != styles::fillsOff);
@@ -1184,6 +1186,7 @@ void AutoDrumsAudioProcessorEditor::openLibraryMenu()
     if (! presets.isEmpty()) m.addSeparator();
     for (int i = 0; i < presets.size(); ++i) m.addItem (100 + i, presets[i].getFileNameWithoutExtension());
     juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+    m.setLookAndFeel (&getLookAndFeel());
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetsButton), [safe, presets] (int r)
     {
         if (safe == nullptr || r == 0) return;
@@ -1222,6 +1225,7 @@ void AutoDrumsAudioProcessorEditor::openStyleMenu()
         m.addItem (i + 1, d.name + (ok ? juce::String() : juce::String ("   (upgrade)")), true, i == proc.currentStyleIndex());
     }
     juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+    m.setLookAndFeel (&getLookAndFeel());
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&styleScreen), [safe] (int r)
     {
         if (safe == nullptr || r == 0) return;
@@ -1236,13 +1240,14 @@ void AutoDrumsAudioProcessorEditor::openHistoryMenu()
     const auto& h = proc.getHistory();
     m.addSectionHeader ("LAST PATTERNS (newest first)");
     for (int i = (int) h.size() - 1; i >= 0; --i)
-        m.addItem (1 + i, juce::String ((int) h.size() - i) + ".  " + h[(size_t) i].label, true, i == proc.getHistoryPos());
+        m.addItem (1 + i, juce::String ((int) h.size() - i) + ".  " + h[(size_t) i].label.toUpperCase(), true, i == proc.getHistoryPos());
     if (h.empty()) m.addItem (-1, "Nothing yet: press RANDOM", false);
     const auto favs = proc.loadFavourites();
-    for (int i = (int) favs.size() - 1; i >= 0; --i) kept.addItem (1000 + i, favs[(size_t) i].label);
+    for (int i = (int) favs.size() - 1; i >= 0; --i) kept.addItem (1000 + i, favs[(size_t) i].label.toUpperCase());
     m.addSeparator();
     m.addSubMenu ("KEPT (" + juce::String ((int) favs.size()) + ")", kept, ! favs.empty());
     juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+    m.setLookAndFeel (&getLookAndFeel());
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&historyButton), [safe, favs] (int r)
     {
         if (safe == nullptr || r <= 0) return;
