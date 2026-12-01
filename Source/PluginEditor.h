@@ -136,6 +136,7 @@ public:
     ~AutoDrumsAudioProcessorEditor() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;   // the ▾ on FILLS
     void resized() override;
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int x, int y) override;
@@ -163,6 +164,8 @@ public:
 
 private:
     void timerCallback() override;
+    juce::TooltipWindow tooltipWindow { this, 500 };   // hover help on every button (there was no tooltip window, so none ever showed)
+    int footTip = -1;
     void renderBackground();
     void refreshLanes();
     void updateLocks();

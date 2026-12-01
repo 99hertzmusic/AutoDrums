@@ -878,6 +878,15 @@ static void diagTests (const juce::File& outDir)
     p.shuffleKit (rng);
     const auto after = steps();
     int diff = 0; { juce::StringArray a, b; a.addTokens (before, ",", ""); b.addTokens (after, ",", ""); for (int i = 0; i < a.size(); ++i) if (a[i] != b[i]) ++diff; }
+    {   // a new instance opens on 1 bar, the plain Classic groove, no fill (Sam, 1 Dec)
+        AutoDrumsAudioProcessor fresh;
+        fresh.prepareToPlay (44100.0, 512);
+        int kicks = 0, claps = 0, lateKick = 0;
+        for (int s2 = 0; s2 < 16; ++s2) { kicks += fresh.getStep (DrumLane::kick, s2).active; claps += fresh.getStep (DrumLane::clap, s2).active; }
+        for (int s2 = 16; s2 < 128; ++s2) lateKick += fresh.getStep (DrumLane::kick, s2).active;
+        std::printf ("  new instance: %d bar(s), %d kicks, %d claps\n", fresh.currentBars(), kicks, claps);
+        check (fresh.currentBars() == 1 && kicks == 4 && claps == 2, "a new instance opens on 1 bar of the classic house groove");
+    }
     {   // the lane lock (was KEEP, Sam 1 Dec): every button leaves a locked lane alone
         auto lane = [&] (DrumLane l) { juce::String b; for (int i = 0; i < 128; ++i) { auto st = p.getStep (l, i); b << (st.active ? juce::String (juce::roundToInt (st.velocity * 99)) : juce::String ("-")) << ","; } return b; };
         if (! p.isLaneKept ((int) DrumLane::kick)) p.toggleKeepLane ((int) DrumLane::kick);
@@ -1171,6 +1180,26 @@ static void snapshots (const juce::File& outDir)
               } }
             auto f = outDir.getChildFile ("3c history menu.png"); f.deleteFile();
             juce::FileOutputStream fo (f); juce::PNGImageFormat().writeImageToStream (img, fo);
+        }
+        {   // an added lane shows a × that removes it (Sam, 1 Dec)
+            p.getEngine().setStep (DrumLane::extra1, 0, true, 0.8f);
+            ed->laneChanged();
+            pump (100);
+            auto& lg = ed->laneGrid();
+            int row = -1;
+            for (int r = 0; r < (int) lg.lanes.size(); ++r) if (lg.lanes[(size_t) r] == DrumLane::extra1) row = r;
+            save (*ed, outDir.getChildFile ("3d added lane.png"), lg.getBounds().expanded (4));
+            if (row >= 0)
+            {
+                const int y = LaneGrid::headerH + row * lg.rowH + lg.rowH / 2, x = LaneGrid::nameW - 6 - 82;
+                juce::MouseEvent me (juce::Desktop::getInstance().getMainMouseSource(), { (float) x, (float) y }, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                     &lg, &lg, juce::Time::getCurrentTime(), { (float) x, (float) y }, juce::Time::getCurrentTime(), 1, false);
+                lg.mouseDown (me);
+                pump (50);
+            }
+            bool still = false;
+            for (auto l : lg.lanes) still |= l == DrumLane::extra1;
+            check (row >= 0 && ! still && ! p.getEngine().laneHasActiveSteps (DrumLane::extra1), "the × on an added lane removes it");
         }
         {   // the lane lock (was KEEP): padlock + message
             if (p.isLaneKept ((int) DrumLane::kick)) p.toggleKeepLane ((int) DrumLane::kick);

@@ -327,8 +327,19 @@ void LaneGrid::paint (juce::Graphics& g)
                  kept ? Pal::accent : Pal::silkLo.withAlpha (0.45f), ! kept);
         g.setFont (Fonts::silkSemi (rowH > 30 ? 20.0f : 14.0f, 0.12f));
         g.setColour (locked ? Pal::silkLo : (sel ? lc.brighter (0.25f) : lc.interpolatedWith (Pal::silk, 0.45f)));
-        g.drawFittedText (p.laneTitle (lane).toUpperCase(), row.withTrimmedLeft (24.0f).withWidth (rowH > 30 ? 96.0f : 84.0f).toNearestInt(),
+        const bool extraLane = (int) lane >= (int) DrumLane::extra1 && (int) lane <= (int) DrumLane::extra4;
+        g.drawFittedText (p.laneTitle (lane).toUpperCase(), row.withTrimmedLeft (24.0f).withWidth (extraLane ? 70.0f : (rowH > 30 ? 96.0f : 84.0f)).toNearestInt(),
                           juce::Justification::centredLeft, 1, 0.7f);
+        if (extraLane)
+        {   // × removes a lane you added (Sam, 1 Dec: nobody finds right-click)
+            auto k = juce::Rectangle<float> (row.getRight() - 92.0f, row.getY() + 3.0f, 20.0f, row.getHeight() - 6.0f);
+            g.setColour (juce::Colour (0xff222326));
+            g.fillRoundedRectangle (k, 3.0f);
+            auto c = k.withSizeKeepingCentre (8.0f, 8.0f);
+            juce::Path x; x.startNewSubPath (c.getTopLeft()); x.lineTo (c.getBottomRight()); x.startNewSubPath (c.getTopRight()); x.lineTo (c.getBottomLeft());
+            g.setColour (Pal::silkLo.withAlpha (0.85f));
+            g.strokePath (x, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
         if (locked) padlock (g, { row.getX() + 100.0f, row.getY() + 5.0f, 9.0f, 11.0f }, Pal::silkLo);
         auto key = [&] (const char* t, float x, bool on, juce::Colour col)
         {
@@ -379,6 +390,10 @@ void LaneGrid::mouseDown (const juce::MouseEvent& e)
         const float right = (float) nameW - 6.0f;
         if (e.x >= right - 46 && e.x < right - 26) { p.toggleSoloLane ((int) lane); repaint(); return; }
         if (e.x >= right - 23 && e.x < right - 3)  { p.toggleMuteLane ((int) lane); repaint(); return; }
+        if ((int) lane >= (int) DrumLane::extra1 && (int) lane <= (int) DrumLane::extra4 && e.x >= right - 92 && e.x < right - 72)
+        {
+            ed.removeLane (lane); return;
+        }
         if (e.x >= right - 69 && e.x < right - 49)
         {
             if (p.laneLocked (lane)) { ed.openPro ("RIM, SHAKER AND TOM ARE IN THE UPGRADE"); return; }
@@ -536,6 +551,16 @@ static constexpr int W = 1240, H = 752, padX = 44;   // (Sam, 1 Dec: the empty s
 static constexpr int mainY = 122, mainH = 438, gridW = 756, finderX = 820;
 static constexpr int gridY = 166;
 
+// One tip at a time under the panel, changing every 7 s: the things you'd otherwise never find
+static const char* const footTips[] = {
+    "Click a step to add a hit. Alt-drag a hit up or down (or right-drag) to change its volume: the fainter, the quieter.",
+    "The padlock on a lane locks it: RANDOM, MUTATE, FILLS, presets and SHUFFLE KIT leave it alone.",
+    "Double-click a lane name to rename it. Right-click it to clear or remove it. The dice gives that lane a new pattern.",
+    "Click the style name for presets. The arrow on FILLS picks how often fills come. UNDO and HISTORY step back.",
+    "Arrow keys in DRUM FINDER step through sounds; with LIVE on they swap in while the beat plays.",
+};
+static constexpr int numFootTips = (int) (sizeof (footTips) / sizeof (footTips[0]));
+
 AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProcessor& p)
     : AudioProcessorEditor (&p), proc (p), finder (p), grid (*this), proPanel (p), presetPanel (*this)
 {
@@ -566,7 +591,7 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     prevStyle.setTooltip ("Previous style"); nextStyle.setTooltip ("Next style");
     styleScreen.setTooltip ("Click for presets: every style and your own. < > step through the styles");
     styleScreen.onClick = [this] { openPresets(); };   // the presets (Sam, 1 Dec: no separate PRESETS button)
-    fillsButton.setTooltip ("FILLS: click = add a fill, or a new one if there is one (your pattern stays). Right-click: every 4 bars, every 8, AUTO or off.");
+    fillsButton.setTooltip ("FILLS: click = add a fill, or a new one if there is one (your pattern stays). The arrow: every 4 bars, every 8, AUTO or off.");
     fillsButton.onClick = [this]
     {
         auto* prm = proc.getApvts().getParameter ("fills");
@@ -577,7 +602,7 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
             proc.applyFills (old, newFill);
             laneChanged();
         };
-        if (juce::ModifierKeys::currentModifiers.isPopupMenu())
+        if (juce::ModifierKeys::currentModifiers.isPopupMenu() || fillsButton.getMouseXYRelative().x > fillsButton.getWidth() - 28)
         {
             juce::PopupMenu m;
             for (int f = 0; f < styles::numFillModes; ++f) m.addItem (100 + f, f == styles::fillsOff ? juce::String ("No fills") : juce::String (styles::fillsName (f)), true, f == old);
@@ -922,6 +947,11 @@ void AutoDrumsAudioProcessorEditor::updateLocks()
 
 void AutoDrumsAudioProcessorEditor::timerCallback()
 {
+    if (const int t = (int) ((juce::Time::getMillisecondCounter() / 7000u) % (juce::uint32) numFootTips); t != footTip)
+    {
+        footTip = t;
+        repaint (0, H - 44, W, 30);
+    }
     if (const int v = proc.licenceVersion.load(); v != seenLicenceVersion)
     {
         seenLicenceVersion = v;
@@ -979,7 +1009,7 @@ void AutoDrumsAudioProcessorEditor::resized()
     const auto finderButtonArea = juce::Rectangle<int> (proc.finderHidden ? W - padX - 150 : finderX, 122, 150, 38);
     finderButton.setBounds (finderButtonArea);
     auto strip = juce::Rectangle<int> (padX, 122, proc.finderHidden ? finderButtonArea.getX() - 12 - padX : gridW, 38);
-    fillsButton.setBounds (strip.removeFromLeft (126)); strip.removeFromLeft (8);
+    fillsButton.setBounds (strip.removeFromLeft (156)); strip.removeFromLeft (8);
     undoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (3);
     redoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (5);
     historyButton.setBounds (strip.removeFromLeft (84)); strip.removeFromLeft (3);
@@ -1076,6 +1106,24 @@ void AutoDrumsAudioProcessorEditor::renderBackground()
     drawScreen (g, waveArea.toFloat());
 }
 
+void AutoDrumsAudioProcessorEditor::paintOverChildren (juce::Graphics& g)
+{
+    if (! fillsButton.isVisible()) return;
+    // FILLS: a ▾ zone on the right (click it for every 4 / every 8 / AUTO / off), so nobody has to know about right-click
+    const auto b = fillsButton.getBounds().toFloat();
+    const float x = b.getRight() - 28.0f;
+    g.setColour (juce::Colours::black.withAlpha (0.45f));
+    g.fillRect (x, b.getY() + 8.0f, 1.0f, b.getHeight() - 14.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.06f));
+    g.fillRect (x + 1.0f, b.getY() + 8.0f, 1.0f, b.getHeight() - 14.0f);
+    const float cx = x + 14.0f, cy = b.getCentreY() + 3.0f;
+    juce::Path tri;
+    tri.addTriangle (cx - 4.5f, cy - 2.5f, cx + 4.5f, cy - 2.5f, cx, cy + 3.0f);
+    g.setColour (fillsButton.isMouseOver() ? Pal::silk : Pal::silkMid);
+    g.fillPath (tri);
+}
+
+
 void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
 {
     g.drawImage (background, getLocalBounds().toFloat());
@@ -1136,7 +1184,7 @@ void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
     }
     g.setFont (Fonts::silkMed (12.0f, 0.06f));
     g.setColour (Pal::silkLo);
-    const juce::String foot = u ? "Arrow keys in DRUM FINDER step through sounds (LIVE swaps them in, in time). RANDOM keeps locked lanes (the padlock) and your sounds. UNDO / HISTORY step back."
+    const juce::String foot = u ? juce::String (footTips[juce::jlimit (0, numFootTips - 1, footTip)])
                                 : "Free: 4 styles, RANDOM / MUTATE / HISTORY, every 1.0 lane and your own samples. The upgrade adds DRUM FINDER, 6 more styles, all presets, RIM / SHAKER / TOM and KIT drag-out.";
     g.drawFittedText (foot, juce::Rectangle<int> (padX, H - 40, W - 2 * padX, 18), juce::Justification::centred, 1, 0.8f);
 }

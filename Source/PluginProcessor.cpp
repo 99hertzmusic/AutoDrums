@@ -98,14 +98,14 @@ AutoDrumsAudioProcessor::AutoDrumsAudioProcessor()
     }
     loadDefaultSamples();
     {
-        // a new instance: the House starting pattern, 8 bars with fills
+        // a new instance: the House starting pattern on 1 bar (no fill until you ask for one)
         setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
         auto p = patternParams();
         p.seed = styles::preset (0).seed;   // the Classic 4x4 preset's groove (its knobs are the defaults)
         styles::generate (engine, p);
         patternSeed = p.seed;
         writeClassicHouseLocked();
-        addFillsLocked (styles::fillsOff, p.fills, p.seed);
+        if (p.bars > 1) addFillsLocked (styles::fillsOff, p.fills, p.seed);
         styles::applySwing (engine, 0, keepMask);
     }
     startTimer (2000);
@@ -1312,7 +1312,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoDrumsAudioProcessor::cre
         juce::ParameterID { "generator", 1 }, "Generator", true));
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "bars", 1 }, "Bars", juce::StringArray { "1", "2", "4", "8" }, 3));
+        juce::ParameterID { "bars", 1 }, "Bars", juce::StringArray { "1", "2", "4", "8" }, 0));   // a new instance opens on 1 bar (Sam, 1 Dec)
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "swing", 1 }, "Swing", juce::NormalisableRange<float> (0.0f, 0.65f, 0.01f), 0.18f));

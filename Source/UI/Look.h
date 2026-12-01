@@ -291,6 +291,24 @@ public:
         g.drawText (b.getButtonText(), r.withTrimmedTop (lamp.getBottom() - r.getY()), juce::Justification::centred);
     }
 
+    // ── tooltips: the same dark panel ──
+    void drawTooltip (juce::Graphics& g, const juce::String& text, int w, int h) override
+    {
+        g.fillAll (Pal::panelBot);
+        g.setColour (Pal::lampOff);
+        g.drawRect (0, 0, w, h, 1);
+        g.setColour (Pal::silk);
+        g.setFont (Fonts::silkMed (14.0f, 0.03f));
+        g.drawFittedText (text, juce::Rectangle<int> (0, 0, w, h).reduced (10, 6), juce::Justification::centredLeft, 4, 0.9f);
+    }
+    juce::Rectangle<int> getTooltipBounds (const juce::String& text, juce::Point<int> pos, juce::Rectangle<int> parent) override
+    {
+        const int w = juce::jmin (380, (int) juce::GlyphArrangement::getStringWidth (Fonts::silkMed (14.0f, 0.03f), text) + 24);
+        const int lines = juce::jmax (1, (int) std::ceil (juce::GlyphArrangement::getStringWidth (Fonts::silkMed (14.0f, 0.03f), text) / 356.0f));
+        const int h = 14 + lines * 18;
+        return juce::Rectangle<int> (pos.x > parent.getCentreX() ? pos.x - (w + 12) : pos.x + 12, pos.y + 18, w, h).constrainedWithin (parent);
+    }
+
     // ── menus (HISTORY, FILLS, lane, folder, presets): the plugin's dark panel, condensed type, green accent ──
     juce::Font getPopupMenuFont() override { return Fonts::silkSemi (16.0f, 0.06f); }
     int getPopupMenuBorderSize() override { return 6; }
