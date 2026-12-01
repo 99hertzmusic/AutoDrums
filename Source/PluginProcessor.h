@@ -85,13 +85,17 @@ public:
     juce::StringArray exportKit (const juce::File& directory);   // KIT: each lane's one-shot + the loop (upgrade)
 
     SequencerStep getStep (DrumLane lane, int step) const { const juce::ScopedLock l (engineLock); return engine.getStep (lane, step); }
+    // The name on the style screen: empty = the style's own name; "Custom" once you edit by hand; your preset's name.
+    juce::String patternName;
+    void markCustom() { if (patternName.isEmpty()) patternName = "Custom"; }
     void setStep (DrumLane lane, int step, bool on)
     {
+        markCustom();
         const juce::ScopedLock l (engineLock);
         if (engine.getStep (lane, step).active != on) engine.toggleStep (lane, step);
     }
     void toggleStep (DrumLane lane, int step) { const juce::ScopedLock l (engineLock); engine.toggleStep (lane, step); }
-    void setStepVelocity (DrumLane lane, int step, float v) { const juce::ScopedLock l (engineLock); engine.setStepVelocity (lane, step, v); }
+    void setStepVelocity (DrumLane lane, int step, float v) { markCustom(); const juce::ScopedLock l (engineLock); engine.setStepVelocity (lane, step, v); }
     // ── Patterns: styles, RANDOM, MUTATE, the per-lane dice, HISTORY ───────
     void randomizeMovementPattern();               // RANDOM: a new roll of the style (locked lanes kept)
     // FILLS: new fill bars (newFill = a different fill each press), the rest of your pattern kept
@@ -118,6 +122,7 @@ public:
         int bars = 3, style = 0;
         std::vector<SequencerStep> steps;          // laneCount * maxSteps
         std::vector<DrumEngine::SampleSlot> kit;   // each lane's sound (shared audio), so UNDO brings a kit back
+        juce::String name;                          // patternName at the time
     };
     // Before a change (RANDOM, SHUFFLE KIT, ...): saves what you have now if it isn't already the latest history
     // entry (hand-made edits, sounds picked in DRUM FINDER), so UNDO goes back to exactly that.

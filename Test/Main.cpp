@@ -955,6 +955,21 @@ static void diagTests (const juce::File& outDir)
         check (f4.currentBars() == 2 && bar (0) == one && bar (1) == one, "BARS 1 -> 2 keeps your bar and repeats it");
         check (f4.undo() && f4.currentBars() >= 1 && bar (0) == one, "...and UNDO goes back");
     }
+    {   // the name: CUSTOM after a hand edit, your preset's name after saving, the style's after RANDOM
+        AutoDrumsAudioProcessor f5;
+        f5.prepareToPlay (44100.0, 512);
+        setUnlocked (f5, true);
+        check (f5.patternName.isEmpty(), "a new instance shows the style's name");
+        f5.setStep (DrumLane::percussion, 3, true);
+        check (f5.patternName == "Custom", "a hand edit -> CUSTOM");
+        check (f5.saveUserPreset ("My Test Groove") && f5.patternName == "My Test Groove", "saving your preset -> its name");
+        juce::MemoryBlock mb; f5.getStateInformation (mb);
+        AutoDrumsAudioProcessor f6; f6.setStateInformation (mb.getData(), (int) mb.getSize());
+        check (f6.patternName == "My Test Groove", "...saved with the song");
+        f5.randomizeMovementPattern();
+        check (f5.patternName.isEmpty(), "RANDOM -> the style's name again");
+        AutoDrumsAudioProcessor::userPresetDir().getChildFile ("My Test Groove.autodrums").deleteFile();
+    }
     // FILLS while playing: look for clicks (sample jumps) and peaks vs the same audio without the press
     auto stats = [] (const juce::AudioBuffer<float>& b, int from, int to, float& peak, float& jump)
     {

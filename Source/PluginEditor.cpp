@@ -860,10 +860,14 @@ void AutoDrumsAudioProcessorEditor::updateLocks()
     const auto& sd = styles::get (style);
     const auto fills = (int) std::lround (proc.getApvts().getRawParameterValue ("fills")->load());
     const double bpm = proc.getLastBpm();   // your track's tempo (AutoDrums always plays at it)
-    const juce::String sub = juce::String (sd.swingPct, 0) + "% SWING   TRACK " + (std::abs (bpm - std::round (bpm)) < 0.05 ? juce::String (juce::roundToInt (bpm)) : juce::String (bpm, 1)) + " BPM";
-    if (styleScreen.name != sd.name.toUpperCase() || styleScreen.locked != ! ad::gate::style (style, u) || styleScreen.sub != sub)
+    const juce::String bpmText = "TRACK " + (std::abs (bpm - std::round (bpm)) < 0.05 ? juce::String (juce::roundToInt (bpm)) : juce::String (bpm, 1)) + " BPM";
+    // your own pattern / preset: its name big, the style it came from small (Sam, 1 Dec)
+    const bool own = proc.patternName.isNotEmpty();
+    const juce::String bigName = own ? proc.patternName.toUpperCase() : sd.name.toUpperCase();
+    const juce::String sub = own ? sd.name.toUpperCase() + "   " + bpmText : juce::String (sd.swingPct, 0) + "% SWING   " + bpmText;
+    if (styleScreen.name != bigName || styleScreen.locked != ! ad::gate::style (style, u) || styleScreen.sub != sub)
     {
-        styleScreen.name = sd.name.toUpperCase(); styleScreen.sub = sub; styleScreen.locked = ! ad::gate::style (style, u);
+        styleScreen.name = bigName; styleScreen.sub = sub; styleScreen.locked = ! ad::gate::style (style, u);
         styleScreen.repaint();
     }
     if (fillsButton.getButtonText() != styles::fillsName (fills)) fillsButton.setButtonText (styles::fillsName (fills));
