@@ -327,12 +327,10 @@ void LaneGrid::paint (juce::Graphics& g)
                  kept ? Pal::accent : Pal::silkLo.withAlpha (0.45f), ! kept);
         g.setFont (Fonts::silkSemi (rowH > 30 ? 20.0f : 14.0f, 0.12f));
         g.setColour (locked ? Pal::silkLo : (sel ? lc.brighter (0.25f) : lc.interpolatedWith (Pal::silk, 0.45f)));
-        const bool extraLane = (int) lane >= (int) DrumLane::extra1 && (int) lane <= (int) DrumLane::extra4;
-        g.drawFittedText (p.laneTitle (lane).toUpperCase(), row.withTrimmedLeft (24.0f).withWidth (extraLane ? 70.0f : (rowH > 30 ? 96.0f : 84.0f)).toNearestInt(),
+        g.drawFittedText (p.laneTitle (lane).toUpperCase(), row.withTrimmedLeft (24.0f).withWidth (rowH > 30 ? 96.0f : 84.0f).toNearestInt(),
                           juce::Justification::centredLeft, 1, 0.7f);
-        if (extraLane)
-        {   // × removes a lane you added (Sam, 1 Dec: nobody finds right-click)
-            auto k = juce::Rectangle<float> (row.getRight() - 92.0f, row.getY() + 3.0f, 20.0f, row.getHeight() - 6.0f);
+        {   // × at the end of every lane removes it (Sam, 1 Dec: nobody finds right-click)
+            auto k = juce::Rectangle<float> (row.getRight() - 23.0f, row.getY() + 3.0f, 20.0f, row.getHeight() - 6.0f);
             g.setColour (juce::Colour (0xff222326));
             g.fillRoundedRectangle (k, 3.0f);
             auto c = k.withSizeKeepingCentre (8.0f, 8.0f);
@@ -352,7 +350,7 @@ void LaneGrid::paint (juce::Graphics& g)
         };
         // dice: a new roll for this lane only
         {
-            auto k = juce::Rectangle<float> (row.getRight() - 69.0f, row.getY() + 3.0f, 20.0f, row.getHeight() - 6.0f);
+            auto k = juce::Rectangle<float> (row.getRight() - 92.0f, row.getY() + 3.0f, 20.0f, row.getHeight() - 6.0f);
             g.setColour (juce::Colour (0xff222326));
             g.fillRoundedRectangle (k, 3.0f);
             g.setColour (Pal::silkLo.withAlpha (0.75f));
@@ -361,8 +359,8 @@ void LaneGrid::paint (juce::Graphics& g)
             for (auto pt : { juce::Point<float> (0.28f, 0.28f), { 0.72f, 0.72f }, { 0.5f, 0.5f } })
                 g.fillEllipse (d.getX() + d.getWidth() * pt.x - 1.2f, d.getY() + d.getHeight() * pt.y - 1.2f, 2.4f, 2.4f);
         }
-        key ("S", row.getRight() - 46.0f, p.isLaneSoloed ((int) lane), Pal::accent);
-        key ("M", row.getRight() - 23.0f, p.isLaneMuted ((int) lane), Pal::warn);
+        key ("S", row.getRight() - 69.0f, p.isLaneSoloed ((int) lane), Pal::accent);
+        key ("M", row.getRight() - 46.0f, p.isLaneMuted ((int) lane), Pal::warn);
     }
 
     if (flashText.isNotEmpty() && juce::Time::getMillisecondCounter() < flashUntil)
@@ -388,13 +386,10 @@ void LaneGrid::mouseDown (const juce::MouseEvent& e)
     if (e.x < nameW)
     {
         const float right = (float) nameW - 6.0f;
-        if (e.x >= right - 46 && e.x < right - 26) { p.toggleSoloLane ((int) lane); repaint(); return; }
-        if (e.x >= right - 23 && e.x < right - 3)  { p.toggleMuteLane ((int) lane); repaint(); return; }
-        if ((int) lane >= (int) DrumLane::extra1 && (int) lane <= (int) DrumLane::extra4 && e.x >= right - 92 && e.x < right - 72)
-        {
-            ed.removeLane (lane); return;
-        }
-        if (e.x >= right - 69 && e.x < right - 49)
+        if (e.x >= right - 69 && e.x < right - 49) { p.toggleSoloLane ((int) lane); repaint(); return; }
+        if (e.x >= right - 46 && e.x < right - 26) { p.toggleMuteLane ((int) lane); repaint(); return; }
+        if (e.x >= right - 23 && e.x < right - 3)  { ed.removeLane (lane); return; }
+        if (e.x >= right - 92 && e.x < right - 72)
         {
             if (p.laneLocked (lane)) { ed.openPro ("RIM, SHAKER AND TOM ARE IN THE UPGRADE"); return; }
             p.rollLane (lane); ed.laneChanged(); return;
@@ -446,13 +441,12 @@ void LaneGrid::laneMenu (int r)
 {
     if (r < 0 || r >= (int) lanes.size()) return;
     const auto lane = lanes[(size_t) r];
-    const bool extra = (int) lane >= (int) DrumLane::extra1 && (int) lane <= (int) DrumLane::extra4;
     juce::PopupMenu m;
     m.addSectionHeader (ed.proc.laneTitle (lane).toUpperCase());
     m.addItem (4, ed.proc.isLaneKept ((int) lane) ? "Unlock" : "Lock (RANDOM, FILLS, SHUFFLE KIT leave it alone)");
     m.addItem (1, "Rename");
     m.addItem (2, "Clear its hits");
-    if (extra) m.addItem (3, "Remove lane");
+    m.addItem (3, "Remove lane");
     juce::Component::SafePointer<LaneGrid> safe (this);
     m.setLookAndFeel (&getLookAndFeel());
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (0, headerH + r * rowH, nameW, rowH))),
@@ -489,7 +483,7 @@ void LaneGrid::mouseDoubleClick (const juce::MouseEvent& e)
     const int r = rowAt (e.y);
     if (r < 0) return;
     const float right = (float) nameW - 6.0f;
-    if (e.x >= 22 && e.x < right - 72) { renameLane (r); return; }
+    if (e.x >= 22 && e.x < right - 95) { renameLane (r); return; }
 }
 
 void LaneGrid::renameLane (int r)
@@ -507,7 +501,7 @@ void LaneGrid::renameLane (int r)
     t->setInputRestrictions (24);
     t->setText (ed.proc.laneTitle (lane), false);
     t->setTextToShowWhenEmpty (AutoDrumsAudioProcessor::laneName (lane) + " (empty = default name)", Pal::silkLo);
-    t->setBounds (22, headerH + r * rowH + 3, nameW - 6 - 22 - 74, rowH - 6);
+    t->setBounds (22, headerH + r * rowH + 3, nameW - 6 - 22 - 98, rowH - 6);
     addAndMakeVisible (t);
     t->selectAll();
     t->grabKeyboardFocus();
@@ -555,7 +549,7 @@ static constexpr int gridY = 166;
 static const char* const footTips[] = {
     "Click a step to add a hit. Alt-drag a hit up or down (or right-drag) to change its volume: the fainter, the quieter.",
     "The padlock on a lane locks it: RANDOM, MUTATE, FILLS, presets and SHUFFLE KIT leave it alone.",
-    "Double-click a lane name to rename it. Right-click it to clear or remove it. The dice gives that lane a new pattern.",
+    "Double-click a lane name to rename it. The × removes a lane (+ LANE brings it back). The dice gives that lane a new pattern.",
     "Click the style name for presets. The arrow on FILLS picks how often fills come. UNDO and HISTORY step back.",
     "Arrow keys in DRUM FINDER step through sounds; with LIVE on they swap in while the beat plays.",
 };
@@ -656,14 +650,35 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     viewButton.onClick = [this] { setBigView (! bigView); };
     addAndMakeVisible (viewButton);
     addLaneButton.setTooltip ("Add an extra lane (up to 4). Right-click a lane's name to remove it.");
+    addAndMakeVisible (clearButton);
+    clearButton.setTooltip ("Clear every hit (locked lanes stay). UNDO brings them back");
+    clearButton.onClick = [this] { proc.clearPattern(); laneChanged(); };
     addLaneButton.onClick = [this]
     {
-        for (int i = 0; i < 4; ++i)
+        auto addNew = [this]
         {
-            const auto l = (DrumLane) ((int) DrumLane::extra1 + i);
-            if (! extraShown.test ((size_t) i) && ! proc.getEngine().laneHasActiveSteps (l)) { extraShown.set ((size_t) i); break; }
-        }
-        refreshLanes();
+            for (int i = 0; i < 4; ++i)
+            {
+                const auto l = (DrumLane) ((int) DrumLane::extra1 + i);
+                if (! extraShown.test ((size_t) i) && ! proc.getEngine().laneHasActiveSteps (l)) { extraShown.set ((size_t) i); break; }
+            }
+            refreshLanes();
+        };
+        juce::PopupMenu m;   // lanes removed with × come back from here
+        for (auto l : AutoDrumsAudioProcessor::displayLanes())
+            if (proc.isLaneHidden ((int) l)) m.addItem (1 + (int) l, "Bring back " + proc.laneTitle (l).toUpperCase());
+        if (m.getNumItems() == 0) { addNew(); return; }
+        m.addSeparator();
+        m.addItem (1000, "New lane");
+        juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
+        m.setLookAndFeel (&getLookAndFeel());
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addLaneButton), [safe, addNew] (int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            if (r == 1000) { addNew(); return; }
+            safe->proc.setLaneHidden (r - 1, false);
+            safe->refreshLanes();
+        });
     };
     loadButton.setTooltip ("Load a WAV / AIFF into this lane (or drop one on the lane)");
     loadButton.onClick = [this]
@@ -799,7 +814,8 @@ void AutoDrumsAudioProcessorEditor::refreshLanes()
     {
         const bool extra = l == DrumLane::extra1 || l == DrumLane::extra2 || l == DrumLane::extra3 || l == DrumLane::extra4;
         const int extraIndex = (int) l - (int) DrumLane::extra1;
-        if (! extra || extraShown.test ((size_t) extraIndex) || proc.getEngine().laneHasActiveSteps (l)) grid.lanes.push_back (l);
+        const bool shown = extra ? extraShown.test ((size_t) extraIndex) : ! proc.isLaneHidden ((int) l);
+        if (shown || proc.getEngine().laneHasActiveSteps (l)) grid.lanes.push_back (l);
     }
     grid.bars = proc.currentBars();
     layoutGrid();
@@ -833,9 +849,9 @@ void AutoDrumsAudioProcessorEditor::setFinderHidden (bool hidden)
 void AutoDrumsAudioProcessorEditor::removeLane (DrumLane lane)
 {
     const int i = (int) lane - (int) DrumLane::extra1;
-    if (i < 0 || i >= 4) return;
-    proc.clearLane (lane);
-    extraShown.reset ((size_t) i);
+    proc.clearLane (lane);   // (UNDO brings the hits back)
+    if (i >= 0 && i < 4) extraShown.reset ((size_t) i);
+    else proc.setLaneHidden ((int) lane, true);   // a built-in lane: hidden until + LANE brings it back
     if (selectedLane == lane) selectLane (DrumLane::kick);
     laneChanged();
 }
@@ -1029,6 +1045,7 @@ void AutoDrumsAudioProcessorEditor::resized()
     addLaneButton.setBounds (strip.removeFromRight (64));
     strip.removeFromRight (5);
     viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (96));
+    clearButton.setBounds (padX + LaneGrid::nameW - 6 - 64, gridY - 4, 64, 24);   // above the lane names, at the grid's header line
     for (auto* b : { &historyButton, &soundsButton, &addLaneButton }) b->setVisible (! bigView);
     layoutGrid();
     finder.setBounds (finderX, gridY, W - padX - finderX, mainY + mainH - gridY);

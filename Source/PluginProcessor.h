@@ -101,6 +101,7 @@ public:
     // FILLS: new fill bars (newFill = a different fill each press), the rest of your pattern kept
     void applyFills (int oldFills, bool newFill);
     void clearLane (DrumLane lane);
+    void clearPattern();   // CLEAR: every hit off (locked lanes stay); nothing locked = back to NO PRESET
     void resizePattern (int oldBars);             // BARS changed: your pattern kept (more bars = it repeats), never re-rolled               // every hit off (UNDO-able)
     // Fills on top of whatever pattern is there: un-fill the old fill bars (copy the bar before), then add the
     // generator's fill moves (what its fill bar adds over its own plain bar, same seed). Engine lock held.
@@ -162,6 +163,9 @@ public:
     // SHUFFLE KIT lane locks (kept with the session)
     void toggleKeepLane (int lane) { if (lane >= 0 && lane < DrumEngine::laneCount) keepMask.flip ((size_t) lane); }
     bool isLaneKept (int lane) const { return lane >= 0 && lane < DrumEngine::laneCount && keepMask.test ((size_t) lane); }
+    // the × on a built-in lane hides it (+ LANE brings it back); kept with the session
+    void setLaneHidden (int lane, bool h) { if (lane >= 0 && lane < DrumEngine::laneCount) hiddenMask.set ((size_t) lane, h); }
+    bool isLaneHidden (int lane) const { return lane >= 0 && lane < DrumEngine::laneCount && hiddenMask.test ((size_t) lane); }
     // Picks a matching kick / snare / clap / closed + open hat from DRUM FINDER (upgrade). Returns lanes changed.
     int shuffleKit (juce::Random& rng, const std::function<bool (int)>& scope = {});
 
@@ -193,7 +197,7 @@ private:
     juce::AudioFormatManager formats;
     uint32_t randomSeed = 1;
     uint32_t patternSeed = 1;   // the seed of the last whole-pattern roll (FILLS re-rolls only the fill bars with it)
-    std::bitset<DrumEngine::laneCount> soloMask, muteMask, keepMask;
+    std::bitset<DrumEngine::laneCount> soloMask, muteMask, keepMask, hiddenMask;
     std::atomic<double> lastKnownBpm { 130.0 };
 
     // audition voice (under engineLock)

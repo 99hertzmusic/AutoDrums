@@ -617,6 +617,23 @@ void AutoDrumsAudioProcessor::clearLane (DrumLane lane)
     pushHistory ("CLEAR " + laneTitle (lane));
 }
 
+void AutoDrumsAudioProcessor::clearPattern()
+{
+    checkpoint();
+    bool anyLocked = false;
+    {
+        const juce::ScopedLock lock (engineLock);
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+        {
+            if (keepMask.test ((size_t) l)) { anyLocked = true; continue; }
+            engine.clearLaneSteps ((DrumLane) l);
+        }
+    }
+    if (anyLocked) markCustom(); else patternName.clear();
+    oneBarFillUndo.clear();
+    pushHistory ("CLEAR");
+}
+
 void AutoDrumsAudioProcessor::applyCurrentStylePattern()
 {
     checkpoint();
@@ -1090,6 +1107,11 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         keepBits << (keepMask.test ((size_t) lane) ? "1" : "0");
     }
     xml->setAttribute ("keepMask", keepBits);
+    {
+        juce::String hid;
+        for (int lane = 0; lane < DrumEngine::laneCount; ++lane) hid << (hiddenMask.test ((size_t) lane) ? "1" : "0");
+        xml->setAttribute ("hiddenLanes", hid);
+    }
     xml->setAttribute ("finderHidden", finderHidden);
     xml->setAttribute ("patternName", patternName);
 
@@ -1181,6 +1203,10 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
         const auto keepBits = xml->getStringAttribute ("keepMask");
         for (int lane = 0; lane < DrumEngine::laneCount && lane < keepBits.length(); ++lane)
             keepMask.set ((size_t) lane, keepBits[(int) lane] == '1');
+        hiddenMask.reset();
+        const auto hid = xml->getStringAttribute ("hiddenLanes");
+        for (int lane = 0; lane < DrumEngine::laneCount && lane < hid.length(); ++lane)
+            hiddenMask.set ((size_t) lane, hid[lane] == '1');
 
         if (auto* samples = xml->getChildByName ("samples"))
         {

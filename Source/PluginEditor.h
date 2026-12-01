@@ -90,7 +90,7 @@ public:
     std::vector<DrumLane> lanes;           // what's shown, top to bottom
     int bars = 1;
     float cellW = 34.0f;
-    static constexpr int nameW = 196, headerH = 20;
+    static constexpr int nameW = 220, headerH = 20;   // (220: room for × at the end of every lane)
     int rowH = 25;                         // bigger in FULL VIEW (for videos)
     int rowAt (int y) const { const int r = (y - headerH) / rowH; return y >= headerH && r >= 0 && r < (int) lanes.size() ? r : -1; }
     int contentWidth() const { return nameW + (int) std::ceil (cellW * bars * DrumEngine::stepsPerBar) + 4; }
@@ -187,7 +187,7 @@ private:
     juce::TextButton runButton { "RUN" }, prevStyle { "<" }, nextStyle { ">" }, fillsButton { "AUTO" },
                      presetsButton { "PRESETS" }, randomButton { "RANDOM" }, mutateButton { "MUTATE" },
                      undoButton { "UNDO" }, redoButton { "REDO" }, historyButton { "HISTORY" },
-                     soundsButton { "RANDOM SOUNDS" }, addLaneButton { "+ LANE" }, viewButton { "FULL VIEW" },
+                     soundsButton { "RANDOM SOUNDS" }, addLaneButton { "+ LANE" }, clearButton { "CLEAR" }, viewButton { "FULL VIEW" },
                      loadButton { "LOAD FILE" }, licenceButton;
     StyleScreen styleScreen, bpmScreen;   // bpmScreen: your track's tempo (AutoDrums always plays at it)
     std::array<juce::TextButton, 4> barButtons { juce::TextButton ("1"), juce::TextButton ("2"), juce::TextButton ("4"), juce::TextButton ("8") };

@@ -1195,6 +1195,21 @@ static void snapshots (const juce::File& outDir)
             fresh.toggleStep (DrumLane::kick, 0);
             pump (200);
             check (fe->styleScreenName() == "NO PRESET", "a new instance shows NO PRESET");
+            fresh.applyCurrentStylePattern();
+            if (! fresh.isLaneKept ((int) DrumLane::kick)) fresh.toggleKeepLane ((int) DrumLane::kick);
+            const int kicksBefore = [&] { int n = 0; for (int i = 0; i < 16; ++i) n += fresh.getStep (DrumLane::kick, i).active; return n; }();
+            fresh.clearPattern();
+            int kicks = 0, others = 0;
+            for (int i = 0; i < 128; ++i) { kicks += fresh.getStep (DrumLane::kick, i).active; others += fresh.getStep (DrumLane::closedHat, i).active + fresh.getStep (DrumLane::clap, i).active; }
+            check (kicksBefore > 0 && kicks >= kicksBefore && others == 0, "CLEAR empties the grid but keeps a locked lane");
+            fresh.toggleKeepLane ((int) DrumLane::kick);
+            fresh.clearPattern();
+            pump (200);
+            check (fe->styleScreenName() == "NO PRESET", "CLEAR with nothing locked: back to NO PRESET");
+            fresh.undo();
+            int back = 0; for (int i = 0; i < 16; ++i) back += fresh.getStep (DrumLane::kick, i).active;
+            check (back > 0, "UNDO after CLEAR brings the hits back");
+            save (*fe, outDir.getChildFile ("0b clear button.png"), { 0, 150, 900, 120 });
             fresh.editorBeingDeleted (fe.get());
         }
         {   // an added lane shows a × that removes it (Sam, 1 Dec)
@@ -1207,7 +1222,7 @@ static void snapshots (const juce::File& outDir)
             save (*ed, outDir.getChildFile ("3d added lane.png"), lg.getBounds().expanded (4));
             if (row >= 0)
             {
-                const int y = LaneGrid::headerH + row * lg.rowH + lg.rowH / 2, x = LaneGrid::nameW - 6 - 82;
+                const int y = LaneGrid::headerH + row * lg.rowH + lg.rowH / 2, x = LaneGrid::nameW - 6 - 13;
                 juce::MouseEvent me (juce::Desktop::getInstance().getMainMouseSource(), { (float) x, (float) y }, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                                      &lg, &lg, juce::Time::getCurrentTime(), { (float) x, (float) y }, juce::Time::getCurrentTime(), 1, false);
                 lg.mouseDown (me);
@@ -1216,6 +1231,27 @@ static void snapshots (const juce::File& outDir)
             bool still = false;
             for (auto l : lg.lanes) still |= l == DrumLane::extra1;
             check (row >= 0 && ! still && ! p.getEngine().laneHasActiveSteps (DrumLane::extra1), "the × on an added lane removes it");
+            {   // and on a built-in lane: hidden (saved with the song), + LANE brings it back
+                int tr = -1;
+                for (int r = 0; r < (int) lg.lanes.size(); ++r) if (lg.lanes[(size_t) r] == DrumLane::tom) tr = r;
+                if (tr >= 0)
+                {
+                    const int y = LaneGrid::headerH + tr * lg.rowH + lg.rowH / 2, x = LaneGrid::nameW - 6 - 13;
+                    juce::MouseEvent me (juce::Desktop::getInstance().getMainMouseSource(), { (float) x, (float) y }, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         &lg, &lg, juce::Time::getCurrentTime(), { (float) x, (float) y }, juce::Time::getCurrentTime(), 1, false);
+                    lg.mouseDown (me);
+                    pump (50);
+                }
+                bool tomShown = false;
+                for (auto l : lg.lanes) tomShown |= l == DrumLane::tom;
+                juce::MemoryBlock mb; p.getStateInformation (mb);
+                AutoDrumsAudioProcessor q; q.setStateInformation (mb.getData(), (int) mb.getSize());
+                check (tr >= 0 && ! tomShown && p.isLaneHidden ((int) DrumLane::tom) && q.isLaneHidden ((int) DrumLane::tom), "the × on TOM hides it, saved with the song");
+                save (*ed, outDir.getChildFile ("3e lane removed.png"), lg.getBounds().expanded (4));
+                p.setLaneHidden ((int) DrumLane::tom, false);
+                ed->laneChanged();
+                pump (50);
+            }
         }
         {   // the lane lock (was KEEP): padlock + message
             if (p.isLaneKept ((int) DrumLane::kick)) p.toggleKeepLane ((int) DrumLane::kick);
