@@ -170,12 +170,13 @@ private:
     std::unique_ptr<HardwareLookAndFeel> laf;
     DrumLane selectedLane = DrumLane::kick;
     std::bitset<4> extraShown;
-    juce::TextButton finderTab;   // on the line between the grid and DRUM FINDER: hide / show it   // which extra lanes you added (+ LANE); a lane with hits always shows
+    juce::TextButton finderButton { "DRUM FINDER" };   // lit = DRUM FINDER open; click to close / open it
+    juce::String lastFinderStatus;   // which extra lanes you added (+ LANE); a lane with hits always shows
 
     juce::TextButton runButton { "RUN" }, prevStyle { "<" }, nextStyle { ">" }, fillsButton { "AUTO" },
                      presetsButton { "PRESETS" }, randomButton { "RANDOM" }, mutateButton { "MUTATE" },
                      undoButton { "UNDO" }, redoButton { "REDO" }, historyButton { "HISTORY" }, keepButton { "KEEP" },
-                     soundsButton { "RANDOM SOUNDS" }, addLaneButton { "+ LANE" }, viewButton { "FULL VIEW" }, moreButton { "MORE" },
+                     soundsButton { "RANDOM SOUNDS" }, addLaneButton { "+ LANE" }, viewButton { "FULL VIEW" },
                      loadButton { "LOAD FILE" }, licenceButton;
     StyleScreen styleScreen;
     std::array<juce::TextButton, 4> barButtons { juce::TextButton ("1"), juce::TextButton ("2"), juce::TextButton ("4"), juce::TextButton ("8") };

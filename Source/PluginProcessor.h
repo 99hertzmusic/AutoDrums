@@ -108,7 +108,7 @@ public:
     bool setStyleIndex (int style);                // false = needs the upgrade
     int currentStyleIndex() const;
     styles::Params patternParams() const;
-    int randomSounds (juce::Random& rng);
+    int randomSounds (juce::Random& rng, const std::function<bool (int)>& scope = {});   // scope: the DRUM FINDER folder you picked
     df::Features laneFeatures (DrumLane lane) const;   // the lane's sound, analysed like a DRUM FINDER sound          // RANDOM SOUNDS (upgrade): any matching sound per lane
 
     struct PatternSnap
@@ -157,7 +157,7 @@ public:
     void toggleKeepLane (int lane) { if (lane >= 0 && lane < DrumEngine::laneCount) keepMask.flip ((size_t) lane); }
     bool isLaneKept (int lane) const { return lane >= 0 && lane < DrumEngine::laneCount && keepMask.test ((size_t) lane); }
     // Picks a matching kick / snare / clap / closed + open hat from DRUM FINDER (upgrade). Returns lanes changed.
-    int shuffleKit (juce::Random& rng);
+    int shuffleKit (juce::Random& rng, const std::function<bool (int)>& scope = {});
 
     void setLanePitch (DrumLane lane, float v)   { const juce::ScopedLock l (engineLock); engine.setLanePitchSemitones (lane, v); }
     void setLaneLevel (DrumLane lane, float v)   { const juce::ScopedLock l (engineLock); engine.setLaneLevelDb (lane, v); }

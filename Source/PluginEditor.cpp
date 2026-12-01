@@ -579,39 +579,8 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     {
         if (! ad::gate::randomSounds (proc.unlocked.load())) { openPro ("RANDOM SOUNDS IS AN UPGRADE FEATURE"); return; }
         juce::Random rng;
-        proc.randomSounds (rng);
+        proc.randomSounds (rng, finder.scope());
         laneChanged();
-    };
-    // 30 Nov redesign: the toolbar keeps RANDOM, MUTATE, UNDO, REDO; the rest lives in MORE
-    for (auto* b : { &historyButton, &keepButton, &soundsButton, &addLaneButton }) b->setVisible (false);
-    addAndMakeVisible (moreButton);
-    moreButton.setTooltip ("History, keep this pattern, random sounds, add a lane, full view, hide DRUM FINDER");
-    moreButton.onClick = [this]
-    {
-        const bool u = proc.unlocked.load();
-        int shownExtras = 0;
-        for (auto& l : grid.lanes) if ((int) l >= (int) DrumLane::extra1 && (int) l <= (int) DrumLane::extra4) ++shownExtras;
-        juce::PopupMenu m;
-        m.addItem (1, "History...");
-        m.addItem (2, "Keep this pattern");
-        m.addSeparator();
-        m.addItem (3, juce::String ("Random sounds (new kit, same pattern)") + (ad::gate::randomSounds (u) ? "" : "   (upgrade)"));
-        m.addItem (4, "Add a lane", shownExtras < 4);
-        m.addSeparator();
-        m.addItem (5, "Full view (for videos)");
-        m.addItem (6, proc.finderHidden ? "Show DRUM FINDER" : "Hide DRUM FINDER");
-        juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&moreButton), [safe] (int r)
-        {
-            if (safe == nullptr) return;
-            auto& self = *safe;
-            if (r == 1) self.openHistoryMenu();
-            else if (r == 2) self.keepButton.triggerClick();
-            else if (r == 3) self.soundsButton.triggerClick();
-            else if (r == 4) self.addLaneButton.triggerClick();
-            else if (r == 5) self.setBigView (true);
-            else if (r == 6) self.setFinderHidden (! self.proc.finderHidden);
-        });
     };
     viewButton.setTooltip ("The pattern full size (for videos). Press again to go back.");
     viewButton.onClick = [this] { setBigView (! bigView); };
@@ -698,10 +667,11 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
 
     addAndMakeVisible (grid);
     addAndMakeVisible (gridScroll);
-    addAndMakeVisible (finderTab);
-    finderTab.onClick = [this] { setFinderHidden (! proc.finderHidden); };
-    finderTab.setButtonText (proc.finderHidden ? "<" : ">");
-    finderTab.setTooltip (proc.finderHidden ? "Show DRUM FINDER" : "Hide DRUM FINDER (more room for the grid)");
+    addAndMakeVisible (finderButton);
+    finder.showTitle = false;   // (the title is on this button)
+    finderButton.onClick = [this] { setFinderHidden (! proc.finderHidden); };
+    finderButton.setToggleState (! proc.finderHidden, juce::dontSendNotification);
+    finderButton.setTooltip ("Open / close DRUM FINDER (closed: the grid gets the room)");
     grid.onScroll = [this] (float d)
     {
         const double range = gridScroll.getMaximumRangeLimit() - gridScroll.getCurrentRangeSize();
@@ -778,14 +748,13 @@ void AutoDrumsAudioProcessorEditor::refreshLanes()
 
 int AutoDrumsAudioProcessorEditor::gridWidth() const
 {
-    return proc.finderHidden ? W - 2 * padX - 26 : gridW;   // DRUM FINDER hidden: the grid takes the room
+    return proc.finderHidden ? W - 2 * padX : gridW;   // DRUM FINDER closed: the grid takes the room
 }
 
 void AutoDrumsAudioProcessorEditor::setFinderHidden (bool hidden)
 {
     proc.finderHidden = hidden;
-    finderTab.setButtonText (hidden ? "<" : ">");
-    finderTab.setTooltip (hidden ? "Show DRUM FINDER" : "Hide DRUM FINDER (more room for the grid)");
+    finderButton.setToggleState (! hidden, juce::dontSendNotification);
     resized();
     refreshLanes();
     repaint();
@@ -814,7 +783,7 @@ void AutoDrumsAudioProcessorEditor::layoutGrid()
         gridScroll.setBounds (padX + LaneGrid::nameW, gridY + LaneGrid::headerH + 14 * 25 + 8, gridWidth() - LaneGrid::nameW, 8);
     }
     finder.setVisible (! bigView && ! proc.finderHidden);
-    finderTab.setVisible (! bigView);
+    finderButton.setVisible (! bigView);
     for (auto* c : std::initializer_list<juce::Component*> { &loadButton, &swingKnob, &pitchKnob, &levelKnob, &attackKnob, &lengthKnob,
                                                              &midiKey, &audioKey, &stemsKey, &kitKey })
         c->setVisible (! bigView);
@@ -916,6 +885,11 @@ void AutoDrumsAudioProcessorEditor::timerCallback()
     }
     updateLocks();
     if (proc.currentBars() != grid.bars) refreshLanes();
+    if (const auto st = finder.statusText(); st != lastFinderStatus)
+    {
+        lastFinderStatus = st;
+        repaint (finderX + 150, 122, W - padX - finderX - 150, 38);
+    }
     const int step = proc.hostPlaying.load() ? proc.currentStep() : -1;
     if (step != grid.playStep)
     {
@@ -952,19 +926,23 @@ void AutoDrumsAudioProcessorEditor::resized()
     variationKnob.setBounds (1060, 38, 66, 70);
     outputKnob.setBounds (1130, 38, 66, 70);
 
-    auto strip = juce::Rectangle<int> (padX, 122, gridWidth(), 38);
-    randomButton.setBounds (strip.removeFromLeft (112)); strip.removeFromLeft (8);
-    mutateButton.setBounds (strip.removeFromLeft (104)); strip.removeFromLeft (20);
-    undoButton.setBounds (strip.removeFromLeft (80)); strip.removeFromLeft (6);
-    redoButton.setBounds (strip.removeFromLeft (80)); strip.removeFromLeft (5);
-    moreButton.setBounds (strip.removeFromRight (96));
+    // DRUM FINDER's button: above the finder when it's open, at the right end of the toolbar when it's closed
+    const auto finderButtonArea = juce::Rectangle<int> (proc.finderHidden ? W - padX - 150 : finderX, 122, 150, 38);
+    finderButton.setBounds (finderButtonArea);
+    auto strip = juce::Rectangle<int> (padX, 122, proc.finderHidden ? finderButtonArea.getX() - 12 - padX : gridW, 38);
+    randomButton.setBounds (strip.removeFromLeft (90)); strip.removeFromLeft (5);
+    mutateButton.setBounds (strip.removeFromLeft (80)); strip.removeFromLeft (5);
+    undoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (3);
+    redoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (5);
+    historyButton.setBounds (strip.removeFromLeft (84)); strip.removeFromLeft (3);
+    keepButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (8);
+    soundsButton.setBounds (strip.removeFromLeft (126));
+    addLaneButton.setBounds (strip.removeFromRight (66));
     strip.removeFromRight (5);
-    viewButton.setBounds (W - padX - 110, 122, 110, 38);
-    viewButton.setVisible (bigView);   // (only BACK, in full view)
-    moreButton.setVisible (! bigView);
+    viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (104));
+    for (auto* b : { &historyButton, &keepButton, &soundsButton, &addLaneButton }) b->setVisible (! bigView);
     layoutGrid();
-    finder.setBounds (finderX, mainY - 4, W - padX - finderX, mainH + 4);
-    finderTab.setBounds (proc.finderHidden ? W - padX - 20 : finderX - 20, mainY + mainH / 2 - 40, 20, 80);
+    finder.setBounds (finderX, gridY, W - padX - finderX, mainY + mainH - gridY);
 
     infoArea = { padX, 584, 220, 64 };
     loadButton.setBounds (padX, 664, 130, 44);
@@ -1042,6 +1020,12 @@ void AutoDrumsAudioProcessorEditor::renderBackground()
     if (bigView) return;
     g.fillRect ((float) padX, 568.0f, (float) (W - 2 * padX), 1.0f);
     if (! proc.finderHidden) g.fillRect ((float) finderX - 12.0f, 122.0f, 1.0f, (float) mainH - 4.0f);
+    if (! proc.finderHidden)
+    {   // DRUM FINDER's count / reading progress, next to its button
+        g.setFont (Fonts::led (11.5f, 0.06f));
+        glowText (g, finder.statusText(), juce::Rectangle<float> ((float) finderX + 160.0f, 122.0f, (float) (W - padX - finderX) - 160.0f, 38.0f),
+                  juce::Justification::centredRight, Pal::accent);
+    }
     drawScreen (g, waveArea.toFloat());
 }
 
@@ -1214,7 +1198,7 @@ void AutoDrumsAudioProcessorEditor::openHistoryMenu()
     m.addSeparator();
     m.addSubMenu ("KEPT (" + juce::String ((int) favs.size()) + ")", kept, ! favs.empty());
     juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&moreButton), [safe, favs] (int r)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&historyButton), [safe, favs] (int r)
     {
         if (safe == nullptr || r <= 0) return;
         if (r >= 1000) { safe->proc.pushHistory ("Start"); safe->proc.restorePattern (favs[(size_t) (r - 1000)]); safe->proc.pushHistory ("KEPT " + favs[(size_t) (r - 1000)].label); }
@@ -1265,7 +1249,7 @@ PresetPanel::PresetPanel (AutoDrumsAudioProcessorEditor& e) : ed (e)
 }
 
 juce::Rectangle<int> PresetPanel::card() const { return getLocalBounds().withSizeKeepingCentre (760, 620); }
-juce::Rectangle<int> PresetPanel::styleRow (int i) const { auto c = card(); return { c.getX() + 24, c.getY() + 70 + i * 33, 210, 29 }; }
+juce::Rectangle<int> PresetPanel::styleRow (int i) const { auto c = card(); return { c.getX() + 24, c.getY() + 70 + i * 27, 210, 24 }; }   // 17 rows end above IMPORT
 juce::Rectangle<int> PresetPanel::itemRow (int i) const { auto c = card(); return { c.getX() + 252, c.getY() + 74 + i * 44, c.getWidth() - 276, 40 }; }
 
 std::vector<int> PresetPanel::items() const
@@ -1355,10 +1339,10 @@ void PresetPanel::paint (juce::Graphics& g)
         g.setColour (on ? Pal::accent.withAlpha (0.16f) : juce::Colour (0xff1b1c1f));
         g.fillRoundedRectangle (r, 4.0f);
         if (on) { g.setColour (Pal::accent); g.fillRoundedRectangle (r.withWidth (3.0f), 1.5f); }
-        g.setFont (Fonts::silkSemi (14.0f, 0.1f));
+        g.setFont (Fonts::silkSemi (12.5f, 0.08f));
         g.setColour (on ? Pal::silk : Pal::silkMid);
         g.drawText (user ? juce::String ("MY PRESETS") : styles::get (i).name.toUpperCase(), r.withTrimmedLeft (12.0f), juce::Justification::centredLeft);
-        if (locked) padlock (g, { r.getRight() - 18.0f, r.getY() + 9.0f, 9.0f, 11.0f }, Pal::silkLo);
+        if (locked) padlock (g, { r.getRight() - 18.0f, r.getY() + 6.5f, 9.0f, 11.0f }, Pal::silkLo);
     }
     const auto it = items();
     const auto user = ed.proc.userPresets();

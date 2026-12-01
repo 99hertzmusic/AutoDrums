@@ -27,7 +27,11 @@ public:
     void clearView() { selectFolder ({}); }
     bool blank() const { return view.isEmpty(); }
     void setViewForTests (const juce::StringArray& v) { if (v.size() == 1) selectFolder (v[0]); else { view = v; rebuild(); } }
-    void selectFolder (const juce::String& key);   // "" = nothing, allFolders, favKey, recentKey, or a folder / pack path
+    void selectFolder (const juce::String& key);
+    // which sounds SHUFFLE KIT / RANDOM SOUNDS may use: the picked folder or pack (nothing / All folders = everything)
+    std::function<bool (int)> scope() const;
+    juce::String statusText() const;
+    bool showTitle = true;   // the editor shows the title on its DRUM FINDER button instead   // "" = nothing, allFolders, favKey, recentKey, or a folder / pack path
     void similarTo_clearForTests() { similarTo.clear(); }
 
     std::function<void (const juce::String& reason)> onLocked;
@@ -55,7 +59,6 @@ private:
     void audition (int row, bool forceLoad);
     void chooseFolder();
     bool tryAddFolder (const juce::File& dir);
-    juce::String statusText() const;
     juce::Rectangle<int> chipBounds (int c) const;
     bool inView (const df::Snapshot&, int idx) const;
     // the folder list (left column)

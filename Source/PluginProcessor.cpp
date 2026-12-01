@@ -253,7 +253,7 @@ void AutoDrumsAudioProcessor::stopPreview()
     previewData.reset();
 }
 
-int AutoDrumsAudioProcessor::shuffleKit (juce::Random& rng)
+int AutoDrumsAudioProcessor::shuffleKit (juce::Random& rng, const std::function<bool (int)>& scope)
 {
     if (! ad::gate::shuffleKit (unlocked.load())) return 0;
     library->start();
@@ -268,7 +268,7 @@ int AutoDrumsAudioProcessor::shuffleKit (juce::Random& rng)
         k.keep = isLaneKept ((int) l);
         req.push_back (k);
     }
-    const auto picks = library->shuffleKit (*snap, req, unlocked.load(), rng);
+    const auto picks = library->shuffleKit (*snap, req, unlocked.load(), rng, scope);
     checkpoint();
     int changed = 0;
     for (size_t i = 0; i < picks.size(); ++i)
@@ -675,7 +675,7 @@ df::Features AutoDrumsAudioProcessor::laneFeatures (DrumLane lane) const
     return df::analyse (mono.data(), n, rate, (double) mono.size() / rate);
 }
 
-int AutoDrumsAudioProcessor::randomSounds (juce::Random& rng)
+int AutoDrumsAudioProcessor::randomSounds (juce::Random& rng, const std::function<bool (int)>& scope)
 {
     if (! ad::gate::randomSounds (unlocked.load()) || ! ad::gate::drumFinder (unlocked.load())) return 0;
     library->start();
@@ -685,7 +685,8 @@ int AutoDrumsAudioProcessor::randomSounds (juce::Random& rng)
     for (auto lane : displayLanes())
     {
         if (isLaneKept ((int) lane) || laneLocked (lane) || ! engine.laneHasActiveSteps (lane)) continue;
-        const auto rows = library->list (*snap, laneCategory (lane), true, {}, df::DrumLibrary::all);
+        auto rows = library->list (*snap, laneCategory (lane), true, {}, df::DrumLibrary::all);
+        if (scope) rows.erase (std::remove_if (rows.begin(), rows.end(), [&] (int i) { return ! scope (i); }), rows.end());
         if (rows.empty()) continue;
         const auto& e = snap->entries[(size_t) rows[(size_t) rng.nextInt ((int) rows.size())]];
         if (loadSample (lane, juce::File (e.path))) { library->addRecent (e.path); ++changed; }

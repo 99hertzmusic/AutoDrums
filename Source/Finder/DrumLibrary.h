@@ -79,7 +79,9 @@ public:
     std::vector<std::pair<int, float>> similarTo (const Snapshot&, const Features& f, int cat, int n, bool unlocked,
                                                   int excludeIdx = -1, juce::int64 excludeSize = -1, const juce::String& excludeName = {}) const;
     struct KitLane { int cat = kick; int current = -1; bool keep = false; };
-    std::vector<int> shuffleKit (const Snapshot&, const std::vector<KitLane>&, bool unlocked, juce::Random&) const;
+    // scope: only sounds it allows (the DRUM FINDER folder you picked); empty = all your folders
+    std::vector<int> shuffleKit (const Snapshot&, const std::vector<KitLane>&, bool unlocked, juce::Random&,
+                                 const std::function<bool (int)>& scope = {}) const;
 
     // ── Favourites, recent, LIVE ────────────────────────────────────────────
     bool isFavourite (const juce::String& path) const;

@@ -95,7 +95,7 @@ FinderPanel::FinderPanel (AutoDrumsAudioProcessor& p) : proc (p)
     {
         if (! ad::gate::shuffleKit (unlocked())) { if (onLocked) onLocked ("SHUFFLE KIT IS AN UPGRADE FEATURE"); return; }
         juce::Random rng;
-        proc.shuffleKit (rng);
+        proc.shuffleKit (rng, scope());
         if (onSampleLoaded) onSampleLoaded();
         rebuild();
     };
@@ -283,6 +283,22 @@ bool FinderPanel::inView (const df::Snapshot& s, int idx) const
     return false;
 }
 
+std::function<bool (int)> FinderPanel::scope() const
+{
+    if (view.isEmpty() || view.contains (allFolders) || snap == nullptr) return {};
+    auto s = snap;
+    auto v = view;
+    return [s, v] (int i)
+    {
+        if (i < 0 || i >= (int) s->entries.size()) return false;
+        const auto& e = s->entries[(size_t) i];
+        for (auto& f : v)
+            if (f == df::DrumLibrary::diskRoot ? (e.root >= 0 && e.root < s->roots.size() && s->roots[e.root] == f)
+                                               : e.path.startsWith (f + juce::File::getSeparatorString())) return true;
+        return false;
+    };
+}
+
 void FinderPanel::selectFolder (const juce::String& key)
 {
     selected = key;
@@ -462,9 +478,13 @@ juce::Rectangle<int> FinderPanel::chipBounds (int i) const
 void FinderPanel::resized()
 {
     auto r = getLocalBounds();
-    auto top = r.removeFromTop (24);
-    statusArea = top.removeFromRight (200);
-    r.removeFromTop (6);
+    if (showTitle)
+    {
+        auto top = r.removeFromTop (24);
+        statusArea = top.removeFromRight (200);
+        r.removeFromTop (6);
+    }
+    else statusArea = {};
     chipArea = r.removeFromTop (48);   // sound types (follow the selected lane)
     r.removeFromTop (8);
     auto bottom = r.removeFromBottom (44);
@@ -473,7 +493,7 @@ void FinderPanel::resized()
     shuffleButton.setBounds (bottom.removeFromLeft (bw)); bottom.removeFromLeft (6);
     liveButton.setBounds (bottom);
     r.removeFromBottom (8);
-    folderArea = r.removeFromLeft (128);   // the folder list
+    folderArea = r.removeFromLeft (154);   // the folder list
     r.removeFromLeft (8);
     search.setBounds (r.removeFromTop (28));
     r.removeFromTop (6);
@@ -486,7 +506,7 @@ void FinderPanel::resized()
     }
     list.setBounds (r);
     layoutFolderRows();
-    veil->setBounds (getLocalBounds().withTrimmedTop (28));
+    veil->setBounds (getLocalBounds().withTrimmedTop (showTitle ? 28 : 0));
     auto s2 = r.reduced (8, 0).withHeight (40).translated (0, 70);
     suggest1.setBounds (s2);
     suggest2.setBounds (s2.translated (0, 48));
@@ -497,7 +517,7 @@ void FinderPanel::paint (juce::Graphics& g)
     const bool u = unlocked();
     g.setFont (Fonts::silkBold (16.0f, 0.22f));
     g.setColour (Pal::silk);
-    g.drawText ("DRUM FINDER", 0, 0, 200, 24, juce::Justification::centredLeft);
+    if (showTitle) g.drawText ("DRUM FINDER", 0, 0, 200, 24, juce::Justification::centredLeft);
     g.setFont (Fonts::led (11.5f, 0.06f));
     glowText (g, lastStatus.isEmpty() ? statusText() : lastStatus, statusArea.toFloat(), juce::Justification::centredRight, Pal::accent);
 
@@ -646,7 +666,7 @@ void FinderPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bo
         else if (e.source == df::fromName) g.drawEllipse (cx - 2.5f, cy - 2.5f, 5.0f, 5.0f, 1.0f);
         else g.fillEllipse (cx - 1.2f, cy - 1.2f, 2.4f, 2.4f);
     }
-    const int right = similarTo.isNotEmpty() ? 96 : 56;
+    const int right = similarTo.isNotEmpty() ? 90 : 48;   // (room for the names)
     g.setFont (Fonts::led (12.5f, 0.02f));
     g.setColour (current ? Pal::accent : (selected ? Pal::silk : Pal::silkMid));
     g.drawFittedText (e.name, juce::Rectangle<int> (40, 0, w - 40 - right, h), juce::Justification::centredLeft, 1, 0.8f);

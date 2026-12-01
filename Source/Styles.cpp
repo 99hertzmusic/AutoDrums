@@ -433,18 +433,25 @@ void mutate (DrumEngine& e, const Params& p)
     const auto& def = get (p.style);
     juce::Random r ((juce::int64) p.seed * 31337 + 5);
     const int bars = juce::jlimit (1, DrumEngine::maxBars, p.bars);
-    const int edits = 2 + (int) std::round (p.amount * 6.0f);
-    for (int k = 0, tries = 0; k < edits && tries < 200; ++tries)
+    // A few small changes to the groove, each made in every bar (fill bars left alone) so you hear it in the loop.
+    // (It used to change single steps in random bars: in an 8-bar pattern you rarely noticed. Sam, 1 Dec.)
+    const int edits = 3 + (int) std::round (p.amount * 5.0f);
+    for (int k = 0, tries = 0; k < edits && tries < 300; ++tries)
     {
         const auto& m = def.lanes[(size_t) r.nextInt ((int) def.lanes.size())];
         if (! laneTouched (p, m.lane)) continue;
-        const int s = r.nextInt (16), bar = r.nextInt (bars), step = bar * 16 + s;
+        const int s = r.nextInt (16);
         const int wt = m.body[(size_t) s];
         if (wt >= 255) continue;   // never an anchor
-        const bool on = e.getStep (m.lane, step).active;
-        if (on) e.setStep (m.lane, step, false, 0.0f);
-        else if (wt > 0 || r.nextFloat() < 0.15f * p.amount) e.setStep (m.lane, step, true, velocityFor ((float) juce::jmax (wt, 40), r));
-        else continue;
+        const bool on = e.getStep (m.lane, s).active;
+        if (! on && ! (wt > 0 || r.nextFloat() < 0.25f)) continue;
+        const float vel = velocityFor ((float) juce::jmax (wt, 60), r);
+        for (int bar = 0; bar < bars; ++bar)
+        {
+            if (bars > 1 && isFillBar (bar, bars, p.fills)) continue;
+            if (on) e.setStep (m.lane, bar * 16 + s, false, 0.0f);
+            else e.setStep (m.lane, bar * 16 + s, true, vel);
+        }
         ++k;
     }
 }

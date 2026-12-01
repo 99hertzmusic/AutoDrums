@@ -620,7 +620,8 @@ std::vector<std::pair<int, float>> DrumLibrary::similarTo (const Snapshot& s, co
 static constexpr int ch[] = { fCentroid, fFlatness, fDecay, fHigh, fMfcc0 };
 static constexpr int nch = 5;
 
-std::vector<int> DrumLibrary::shuffleKit (const Snapshot& s, const std::vector<KitLane>& lanes, bool unlocked, juce::Random& rng) const
+std::vector<int> DrumLibrary::shuffleKit (const Snapshot& s, const std::vector<KitLane>& lanes, bool unlocked, juce::Random& rng,
+                                         const std::function<bool (int)>& scope) const
 {
     // A kit "suits" when its sounds have the same character relative to their own kind: a bright, short, noisy kick
     // goes with a bright, short, noisy snare. Character = brightness, noisiness, decay, top end and the first timbre
@@ -657,7 +658,7 @@ std::vector<int> DrumLibrary::shuffleKit (const Snapshot& s, const std::vector<K
         if (lanes[l].keep) { result[l] = lanes[l].current; continue; }
         std::vector<std::pair<float, int>> cand;
         for (int i : s.byCat[(size_t) juce::jlimit (0, numCats - 1, lanes[l].cat)])
-            if (s.entries[(size_t) i].feat.valid && allowed (s, i, unlocked) && i != lanes[l].current) cand.push_back ({ 0.0f, i });
+            if (s.entries[(size_t) i].feat.valid && allowed (s, i, unlocked) && i != lanes[l].current && (! scope || scope (i))) cand.push_back ({ 0.0f, i });
         if (cand.empty()) continue;
         if (anchors.empty())
         {

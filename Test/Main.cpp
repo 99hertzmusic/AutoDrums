@@ -678,7 +678,7 @@ static void engineTests()
         const auto after = laneBits (DrumLane::kick) + laneBits (DrumLane::closedHat) + laneBits (DrumLane::snare) + laneBits (DrumLane::percussion) + laneBits (DrumLane::rim) + laneBits (DrumLane::shaker) + laneBits (DrumLane::openHat);
         int d = 0; for (int i = 0; i < before.length(); ++i) d += before[i] != after[i] ? 1 : 0;
         bool anch = true; for (int bar = 0; bar < 8; ++bar) for (int b2 : { 0, 4, 8 }) anch = anch && p.getStep (DrumLane::kick, bar * 16 + b2).active;
-        check (d >= 1 && d <= 10 && anch, "MUTATE: " + juce::String (d) + " small changes, kick anchors untouched");
+        check (d >= 3 && d <= 80 && anch, "MUTATE: " + juce::String (d) + " steps changed (a few edits, each in every bar), kick anchors untouched");
 
         // UNDO / REDO / HISTORY
         const auto now = laneBits (DrumLane::closedHat);
