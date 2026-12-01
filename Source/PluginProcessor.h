@@ -96,7 +96,8 @@ public:
     void randomizeMovementPattern();               // RANDOM: a new roll of the style (locked lanes kept)
     // FILLS: new fill bars (newFill = a different fill each press), the rest of your pattern kept
     void applyFills (int oldFills, bool newFill);
-    void clearLane (DrumLane lane);               // every hit off (UNDO-able)
+    void clearLane (DrumLane lane);
+    void resizePattern (int oldBars);             // BARS changed: your pattern kept (more bars = it repeats), never re-rolled               // every hit off (UNDO-able)
     // Fills on top of whatever pattern is there: un-fill the old fill bars (copy the bar before), then add the
     // generator's fill moves (what its fill bar adds over its own plain bar, same seed). Engine lock held.
     void addFillsLocked (int oldFills, int newFills, uint32_t seed);

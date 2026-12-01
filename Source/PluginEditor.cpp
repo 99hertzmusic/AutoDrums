@@ -556,8 +556,9 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
         barButtons[(size_t) i].onClick = [this, i]
         {
             auto* prm = proc.getApvts().getParameter ("bars");
+            const int oldBars = proc.currentBars();
             prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 ((float) i)); prm->endChangeGesture();
-            proc.applyCurrentStylePattern();
+            proc.resizePattern (oldBars);   // keeps your pattern (Sam, 1 Dec: switching 1 -> 2 bars re-rolled everything)
             refreshLanes();
             laneChanged();
         };

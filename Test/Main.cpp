@@ -940,6 +940,21 @@ static void diagTests (const juce::File& outDir)
         }
         check (newPatterns >= 5 && soundSame && othersSame, "shaker dice: new shaker pattern each roll (" + juce::String (newPatterns) + "/6), same sound, other lanes untouched");
     }
+    {   // BARS keeps your pattern: 1 bar -> 2 bars repeats it
+        AutoDrumsAudioProcessor f4;
+        f4.prepareToPlay (44100.0, 512);
+        auto* prm = f4.getApvts().getParameter ("bars");
+        prm->setValueNotifyingHost (prm->convertTo0to1 (0.0f));
+        f4.resizePattern (8);
+        f4.setStep (DrumLane::percussion, 5, true);   // a hand-made hit
+        auto bar = [&] (int b) { juce::String s2; for (int l = 0; l < DrumEngine::laneCount; ++l) for (int i = 0; i < 16; ++i) s2 << (f4.getStep ((DrumLane) l, b * 16 + i).active ? "x" : "."); return s2; };
+        const auto one = bar (0);
+        const int old = f4.currentBars();
+        prm->setValueNotifyingHost (prm->convertTo0to1 (1.0f));
+        f4.resizePattern (old);
+        check (f4.currentBars() == 2 && bar (0) == one && bar (1) == one, "BARS 1 -> 2 keeps your bar and repeats it");
+        check (f4.undo() && f4.currentBars() >= 1 && bar (0) == one, "...and UNDO goes back");
+    }
     // FILLS while playing: look for clicks (sample jumps) and peaks vs the same audio without the press
     auto stats = [] (const juce::AudioBuffer<float>& b, int from, int to, float& peak, float& jump)
     {

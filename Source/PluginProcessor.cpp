@@ -584,6 +584,30 @@ void AutoDrumsAudioProcessor::writeClassicHouseLocked()
     if (! keepMask.test ((size_t) DrumLane::crash)) engine.setStep (DrumLane::crash, 0, true, 0.7f);
 }
 
+void AutoDrumsAudioProcessor::resizePattern (int oldBars)
+{
+    checkpoint();
+    int newBars = 1;
+    {
+        const juce::ScopedLock lock (engineLock);
+        setPatternBarsFromChoice ((int) apvts.getRawParameterValue ("bars")->load());
+        newBars = juce::jlimit (1, DrumEngine::maxBars, patternParams().bars);
+        oldBars = juce::jlimit (1, DrumEngine::maxBars, oldBars);
+        const int S = DrumEngine::stepsPerBar;
+        if (newBars > oldBars)
+            for (int l = 0; l < DrumEngine::laneCount; ++l)
+                for (int b = oldBars; b < newBars; ++b)
+                    for (int s = 0; s < S; ++s)
+                    {
+                        const auto st = engine.getStep ((DrumLane) l, (b % oldBars) * S + s);   // your bars, repeated
+                        engine.setStep ((DrumLane) l, b * S + s, st.active, st.velocity);
+                        if (st.active && st.userVel) engine.setStepVelocity ((DrumLane) l, b * S + s, st.velocity);
+                    }
+        oneBarFillUndo.clear();
+    }
+    pushHistory ("BARS " + juce::String (newBars));
+}
+
 void AutoDrumsAudioProcessor::clearLane (DrumLane lane)
 {
     checkpoint();
