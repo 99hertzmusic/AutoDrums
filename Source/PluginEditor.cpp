@@ -532,7 +532,7 @@ void DragKey::mouseDrag (const juce::MouseEvent& e)
 }
 
 // ── Editor ───────────────────────────────────────────────────────────────────
-static constexpr int W = 1240, H = 800, padX = 44;
+static constexpr int W = 1240, H = 752, padX = 44;   // (Sam, 1 Dec: the empty strip under the sample panel is gone)
 static constexpr int mainY = 122, mainH = 438, gridW = 756, finderX = 820;
 static constexpr int gridY = 166;
 
@@ -564,8 +564,8 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     prevStyle.onClick = [stepStyle] { stepStyle (-1); };
     nextStyle.onClick = [stepStyle] { stepStyle (1); };
     prevStyle.setTooltip ("Previous style"); nextStyle.setTooltip ("Next style");
-    styleScreen.setTooltip ("Pick a style (resets the pattern to its starting groove; UNDO brings yours back)");
-    styleScreen.onClick = [this] { openStyleMenu(); };
+    styleScreen.setTooltip ("Click for presets: every style and your own. < > step through the styles");
+    styleScreen.onClick = [this] { openPresets(); };   // the presets (Sam, 1 Dec: no separate PRESETS button)
     fillsButton.setTooltip ("FILLS: click = add a fill, or a new one if there is one (your pattern stays). Right-click: every 4 bars, every 8, AUTO or off.");
     fillsButton.onClick = [this]
     {
@@ -912,7 +912,7 @@ void AutoDrumsAudioProcessorEditor::updateLocks()
         styleScreen.name = bigName; styleScreen.sub = sub; styleScreen.locked = ! ad::gate::style (style, u);
         styleScreen.repaint();
     }
-    if (fillsButton.getButtonText() != styles::fillsName (fills)) fillsButton.setButtonText (styles::fillsName (fills));
+    if (const auto ft = "FILLS " + juce::String (styles::fillsName (fills)); fillsButton.getButtonText() != ft) fillsButton.setButtonText (ft);
     undoButton.setEnabled (proc.canUndo());
     redoButton.setEnabled (proc.canRedo());
     lock (soundsButton, ! ad::gate::randomSounds (u));
@@ -966,8 +966,10 @@ void AutoDrumsAudioProcessorEditor::resized()
     nextStyle.setBounds (keys.removeFromLeft (30)); keys.removeFromLeft (10);
     for (auto& b : barButtons) { b.setBounds (keys.removeFromLeft (34)); keys.removeFromLeft (2); }
     keys.removeFromLeft (8);
-    fillsButton.setBounds (keys.removeFromLeft (80)); keys.removeFromLeft (8);
-    presetsButton.setBounds (keys.removeFromLeft (90));
+    // RANDOM and MUTATE sit up here with the knobs that shape them (Sam, 1 Dec); presets open from the style screen
+    randomButton.setBounds (keys.removeFromLeft (90)); keys.removeFromLeft (6);
+    mutateButton.setBounds (keys.removeFromLeft (86));
+    presetsButton.setVisible (false);
     amountKnob.setBounds (920, 38, 66, 70);
     densityKnob.setBounds (990, 38, 66, 70);
     variationKnob.setBounds (1060, 38, 66, 70);
@@ -977,8 +979,7 @@ void AutoDrumsAudioProcessorEditor::resized()
     const auto finderButtonArea = juce::Rectangle<int> (proc.finderHidden ? W - padX - 150 : finderX, 122, 150, 38);
     finderButton.setBounds (finderButtonArea);
     auto strip = juce::Rectangle<int> (padX, 122, proc.finderHidden ? finderButtonArea.getX() - 12 - padX : gridW, 38);
-    randomButton.setBounds (strip.removeFromLeft (90)); strip.removeFromLeft (5);
-    mutateButton.setBounds (strip.removeFromLeft (80)); strip.removeFromLeft (5);
+    fillsButton.setBounds (strip.removeFromLeft (126)); strip.removeFromLeft (8);
     undoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (3);
     redoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (5);
     historyButton.setBounds (strip.removeFromLeft (84)); strip.removeFromLeft (3);
@@ -1046,7 +1047,6 @@ void AutoDrumsAudioProcessorEditor::renderBackground()
     auto above = [&] (const juce::String& t, juce::Rectangle<int> r) { g.drawText (t, r.getX() - 10, r.getY() - 17, r.getWidth() + 20, 14, juce::Justification::centred); };
     above ("STYLE", styleScreen.getBounds());
     above ("BARS", barButtons[0].getBounds().getUnion (barButtons[3].getBounds()));
-    above ("FILLS", fillsButton.getBounds());
     auto below = [&] (const juce::String& t, const juce::Slider& s) { g.drawText (t, s.getX() - 10, s.getY() - 14, s.getWidth() + 20, 14, juce::Justification::centred); };
     below ("AMOUNT", amountKnob);
     below ("DENSITY", densityKnob);
