@@ -576,6 +576,8 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
                      &redoButton, &historyButton, &soundsButton, &addLaneButton, &loadButton })
         addAndMakeVisible (b);
     addAndMakeVisible (styleScreen);
+    addAndMakeVisible (bpmScreen);
+    bpmScreen.setTooltip ("Your track's tempo: AutoDrums always plays in time with it");
     auto stepStyle = [this] (int dir)
     {
         const bool u = proc.unlocked.load();
@@ -927,11 +929,13 @@ void AutoDrumsAudioProcessorEditor::updateLocks()
     const auto& sd = styles::get (style);
     const auto fills = (int) std::lround (proc.getApvts().getRawParameterValue ("fills")->load());
     const double bpm = proc.getLastBpm();   // your track's tempo (AutoDrums always plays at it)
-    const juce::String bpmText = "TRACK " + (std::abs (bpm - std::round (bpm)) < 0.05 ? juce::String (juce::roundToInt (bpm)) : juce::String (bpm, 1)) + " BPM";
+    const juce::String trackBpm = std::abs (bpm - std::round (bpm)) < 0.05 ? juce::String (juce::roundToInt (bpm)) : juce::String (bpm, 1);
+    if (bpmScreen.name != trackBpm) { bpmScreen.name = trackBpm; bpmScreen.sub = "BPM"; bpmScreen.repaint(); }
+    const juce::String bpmText = juce::String (sd.bpm) + " BPM";   // the style's home tempo (Sam, 1 Dec: back under the name)
     // your own pattern / preset: its name big, the style it came from small (Sam, 1 Dec)
     const bool own = proc.patternName.isNotEmpty();
     const juce::String bigName = own ? proc.patternName.toUpperCase() : sd.name.toUpperCase();
-    const juce::String sub = own ? sd.name.toUpperCase() + "   " + bpmText : juce::String (sd.swingPct, 0) + "% SWING   " + bpmText;
+    const juce::String sub = own ? sd.name.toUpperCase() + "   " + bpmText : bpmText + "   " + juce::String (sd.swingPct, 0) + "% SWING";
     if (styleScreen.name != bigName || styleScreen.locked != ! ad::gate::style (style, u) || styleScreen.sub != sub)
     {
         styleScreen.name = bigName; styleScreen.sub = sub; styleScreen.locked = ! ad::gate::style (style, u);
@@ -993,12 +997,12 @@ void AutoDrumsAudioProcessorEditor::resized()
     runButton.setBounds (keys.removeFromLeft (58)); keys.removeFromLeft (10);
     prevStyle.setBounds (keys.removeFromLeft (30)); keys.removeFromLeft (3);
     styleScreen.setBounds (keys.removeFromLeft (172).reduced (0, 2)); keys.removeFromLeft (3);
-    nextStyle.setBounds (keys.removeFromLeft (30)); keys.removeFromLeft (10);
+    nextStyle.setBounds (keys.removeFromLeft (30)); keys.removeFromLeft (8);
+    bpmScreen.setBounds (keys.removeFromLeft (60).reduced (0, 2)); keys.removeFromLeft (12);
     for (auto& b : barButtons) { b.setBounds (keys.removeFromLeft (34)); keys.removeFromLeft (2); }
     keys.removeFromLeft (8);
     // RANDOM and MUTATE sit up here with the knobs that shape them (Sam, 1 Dec); presets open from the style screen
-    randomButton.setBounds (keys.removeFromLeft (90)); keys.removeFromLeft (6);
-    mutateButton.setBounds (keys.removeFromLeft (86));
+    randomButton.setBounds (keys.removeFromLeft (96));
     presetsButton.setVisible (false);
     amountKnob.setBounds (920, 38, 66, 70);
     densityKnob.setBounds (990, 38, 66, 70);
@@ -1009,15 +1013,15 @@ void AutoDrumsAudioProcessorEditor::resized()
     const auto finderButtonArea = juce::Rectangle<int> (proc.finderHidden ? W - padX - 150 : finderX, 122, 150, 38);
     finderButton.setBounds (finderButtonArea);
     auto strip = juce::Rectangle<int> (padX, 122, proc.finderHidden ? finderButtonArea.getX() - 12 - padX : gridW, 38);
-    fillsButton.setBounds (strip.removeFromLeft (156)); strip.removeFromLeft (8);
-    undoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (3);
-    redoButton.setBounds (strip.removeFromLeft (58)); strip.removeFromLeft (5);
-    historyButton.setBounds (strip.removeFromLeft (84)); strip.removeFromLeft (3);
-    strip.removeFromLeft (5);
-    soundsButton.setBounds (strip.removeFromLeft (126));
-    addLaneButton.setBounds (strip.removeFromRight (66));
+    fillsButton.setBounds (strip.removeFromLeft (148)); strip.removeFromLeft (5);
+    mutateButton.setBounds (strip.removeFromLeft (84)); strip.removeFromLeft (6);   // back on the toolbar (Sam, 1 Dec)
+    undoButton.setBounds (strip.removeFromLeft (56)); strip.removeFromLeft (3);
+    redoButton.setBounds (strip.removeFromLeft (56)); strip.removeFromLeft (5);
+    historyButton.setBounds (strip.removeFromLeft (78)); strip.removeFromLeft (5);
+    soundsButton.setBounds (strip.removeFromLeft (122));
+    addLaneButton.setBounds (strip.removeFromRight (64));
     strip.removeFromRight (5);
-    viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (104));
+    viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (96));
     for (auto* b : { &historyButton, &soundsButton, &addLaneButton }) b->setVisible (! bigView);
     layoutGrid();
     finder.setBounds (finderX, gridY, W - padX - finderX, mainY + mainH - gridY);
@@ -1076,6 +1080,7 @@ void AutoDrumsAudioProcessorEditor::renderBackground()
     g.setColour (Pal::silkLo);
     auto above = [&] (const juce::String& t, juce::Rectangle<int> r) { g.drawText (t, r.getX() - 10, r.getY() - 17, r.getWidth() + 20, 14, juce::Justification::centred); };
     above ("STYLE", styleScreen.getBounds());
+    above ("TRACK", bpmScreen.getBounds());
     above ("BARS", barButtons[0].getBounds().getUnion (barButtons[3].getBounds()));
     auto below = [&] (const juce::String& t, const juce::Slider& s) { g.drawText (t, s.getX() - 10, s.getY() - 14, s.getWidth() + 20, 14, juce::Justification::centred); };
     below ("AMOUNT", amountKnob);

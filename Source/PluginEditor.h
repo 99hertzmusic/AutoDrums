@@ -188,7 +188,7 @@ private:
                      undoButton { "UNDO" }, redoButton { "REDO" }, historyButton { "HISTORY" },
                      soundsButton { "RANDOM SOUNDS" }, addLaneButton { "+ LANE" }, viewButton { "FULL VIEW" },
                      loadButton { "LOAD FILE" }, licenceButton;
-    StyleScreen styleScreen;
+    StyleScreen styleScreen, bpmScreen;   // bpmScreen: your track's tempo (AutoDrums always plays at it)
     std::array<juce::TextButton, 4> barButtons { juce::TextButton ("1"), juce::TextButton ("2"), juce::TextButton ("4"), juce::TextButton ("8") };
     DragKey midiKey { "MIDI" }, audioKey { "AUDIO" }, stemsKey { "STEMS" }, kitKey { "KIT" };
     juce::Slider amountKnob, densityKnob, variationKnob, outputKnob, swingKnob, pitchKnob, levelKnob, attackKnob, lengthKnob;

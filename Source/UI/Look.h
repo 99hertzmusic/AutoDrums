@@ -263,9 +263,9 @@ public:
                                                                    : (on || ((bool) b.getProperties().getWithDefault ("lit", false) && ! locked));
         auto r = b.getLocalBounds().toFloat().reduced (1.0f).withTrimmedBottom (3.0f);
         if (on || down) r.translate (0.0f, 2.0f);
-        if (r.getHeight() < 26.0f)
-        {   // too short for a lamp (it pushed the text out of the box): lit = green text
-            g.setFont (Fonts::silkSemi (12.0f, 0.12f));
+        if (r.getHeight() < 26.0f || r.getWidth() < 44.0f)
+        {   // too short or too narrow for a lamp (its glow spilled out of the box: 1 2 4 8, < >): lit = green text
+            g.setFont (Fonts::silkSemi (r.getHeight() < 26.0f ? 12.0f : 15.0f, 0.12f));
             g.setColour (lit ? Pal::accent : Pal::silkMid.withAlpha (b.isEnabled() ? 1.0f : 0.5f));
             g.drawText (b.getButtonText(), r, juce::Justification::centred);
             return;
