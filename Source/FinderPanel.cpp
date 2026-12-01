@@ -5,8 +5,8 @@
 namespace
 {
 constexpr int chipOrder[] { df::kick, df::snare, df::clap, df::closedHat, df::openHat, df::rim, df::shaker,
-                            df::tom, df::perc, df::cymbal, df::fx, df::loop, df::other };
-constexpr int numChips = 13;
+                            df::tom, df::perc, df::cymbal, df::fx, df::other };   // no LOOPS: one-shots only
+constexpr int numChips = 12;
 
 juce::String thousands (int n)
 {
@@ -470,7 +470,7 @@ void FinderPanel::timerCallback()
 
 juce::Rectangle<int> FinderPanel::chipBounds (int i) const
 {
-    const int perRow = 7, gap = 4;
+    const int perRow = 6, gap = 4;
     const int w = (chipArea.getWidth() - gap * (perRow - 1)) / perRow;
     const int row = i / perRow, col = i % perRow;
     return { chipArea.getX() + col * (w + gap), chipArea.getY() + row * 26, w, 22 };

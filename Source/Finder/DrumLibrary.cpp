@@ -544,6 +544,7 @@ void DrumLibrary::scan()
 bool DrumLibrary::allowed (const Snapshot& s, int idx, bool unlocked) const
 {
     if (idx < 0 || idx >= (int) s.entries.size()) return false;
+    if (s.entries[(size_t) idx].cat == loop) return false;          // one-shots only (Sam, 1 Dec): loops never show, play or get picked
     if (! ad::gate::drumFinder (unlocked)) return false;          // Features.h: DRUM FINDER is in the upgrade
     if (unlocked) return true;
     const int r = s.entries[(size_t) idx].root;                    // (if DRUM FINDER is ever made free again:)

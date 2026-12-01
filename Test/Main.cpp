@@ -1141,6 +1141,14 @@ static void snapshots (const juce::File& outDir)
         render (p, head, 0.7);
         pump (200);
         save (*ed, outDir.getChildFile ("3 main view (licensed).png"));
+        {   // DRUM FINDER is one-shots only (Sam, 1 Dec): no loop is listed under any type, folder or search
+            auto snap = p.library->snapshot();
+            int loopsInLib = 0, loopsShown = 0;
+            for (int i = 0; i < (int) snap->entries.size(); ++i) if (snap->entries[(size_t) i].cat == df::loop) ++loopsInLib;
+            for (auto i : p.library->list (*snap, -1, true, {}, df::DrumLibrary::all)) if (snap->entries[(size_t) i].cat == df::loop) ++loopsShown;
+            std::printf ("  loops in your folders: %d, shown in DRUM FINDER: %d\n", loopsInLib, loopsShown);
+            check (loopsInLib > 0 && loopsShown == 0, "DRUM FINDER hides loops (one-shots only)");
+        }
         {   // the menus wear the plugin look (Sam, 1 Dec): a mock HISTORY menu drawn with the editor's look-and-feel
             auto& lf = ed->getLookAndFeel();
             const int W2 = 300, rowH2 = 28;
