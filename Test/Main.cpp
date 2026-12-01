@@ -616,7 +616,7 @@ static void engineTests()
         auto laneBits = [&] (DrumLane l) { juce::String b; for (int s2 = 0; s2 < DrumEngine::maxSteps; ++s2) b << (p.getStep (l, s2).active ? "1" : "0"); return b; };
         setUnlocked (p, true);
         p.getApvts().getParameter ("bars")->setValueNotifyingHost (1.0f);   // 8 bars
-        for (auto [id, v] : { std::pair<const char*, float> { "variation", 0.25f }, { "density", 0.72f } })   // (these tests were written for the old, busier defaults)
+        for (auto [id, v] : { std::pair<const char*, float> { "variation", 0.25f }, { "density", 0.72f }, { "fills", (float) styles::fillsAuto } })   // (these tests were written for the old, busier defaults)
             p.getApvts().getParameter (id)->setValueNotifyingHost (p.getApvts().getParameter (id)->convertTo0to1 (v));
         int stylesOk = 0;
         for (int st = 0; st < styles::numStyles(); ++st)
@@ -1196,9 +1196,33 @@ static void snapshots (const juce::File& outDir)
             pump (200);
             check (fe->styleScreenName() == "NO PRESET", "a new instance shows NO PRESET");
             fresh.applyCurrentStylePattern();
+            check ((int) std::lround (fresh.getApvts().getRawParameterValue ("fills")->load()) == 0, "a new instance has FILLS off");
+            {   // the toolbar, in Sam's order, fits and every button gets its own clicks (1 Dec: CLEAR was under the grid)
+                const auto tb = fe->toolbar();
+                bool order = true, top = true, fits = true;
+                for (size_t i = 0; i < tb.size(); ++i)
+                {
+                    const auto c = tb[i]->getBounds().getCentre();
+                    juce::Component* hit = nullptr;   // topmost child that takes clicks at the button's centre
+                    for (int k = fe->getNumChildComponents(); --k >= 0;)
+                    {
+                        auto* ch = fe->getChildComponent (k);
+                        bool self = false, kids = false; ch->getInterceptsMouseClicks (self, kids);
+                        if (ch->isVisible() && (self || kids) && ch->getBounds().contains (c)) { hit = ch; break; }
+                    }
+                    top &= hit == tb[i];
+                    if (hit != tb[i]) std::printf ("  blocked: %s by %s\n", tb[i]->getButtonText().toRawUTF8(), hit ? typeid (*hit).name() : "null");
+                    fits &= tb[i]->getRight() <= 800 && tb[i]->getWidth() >= 50;
+                    if (i > 0) order &= tb[i]->getX() >= tb[i - 1]->getRight();
+                }
+                check (order && fits, "toolbar: MUTATE UNDO REDO HISTORY CLEAR FILLS RANDOM SOUNDS + LANE FULL VIEW, no overlap, fits");
+                check (top, "every toolbar button is clickable (nothing on top of it)");
+                save (*fe, outDir.getChildFile ("0c toolbar.png"), { 30, 110, 800, 60 });
+            }
             if (! fresh.isLaneKept ((int) DrumLane::kick)) fresh.toggleKeepLane ((int) DrumLane::kick);
             const int kicksBefore = [&] { int n = 0; for (int i = 0; i < 16; ++i) n += fresh.getStep (DrumLane::kick, i).active; return n; }();
-            fresh.clearPattern();
+            fe->toolbar()[4]->triggerClick();   // the real CLEAR button
+            pump (100);
             int kicks = 0, others = 0;
             for (int i = 0; i < 128; ++i) { kicks += fresh.getStep (DrumLane::kick, i).active; others += fresh.getStep (DrumLane::closedHat, i).active + fresh.getStep (DrumLane::clap, i).active; }
             check (kicksBefore > 0 && kicks >= kicksBefore && others == 0, "CLEAR empties the grid but keeps a locked lane");
@@ -1248,9 +1272,12 @@ static void snapshots (const juce::File& outDir)
                 AutoDrumsAudioProcessor q; q.setStateInformation (mb.getData(), (int) mb.getSize());
                 check (tr >= 0 && ! tomShown && p.isLaneHidden ((int) DrumLane::tom) && q.isLaneHidden ((int) DrumLane::tom), "the × on TOM hides it, saved with the song");
                 save (*ed, outDir.getChildFile ("3e lane removed.png"), lg.getBounds().expanded (4));
-                p.setLaneHidden ((int) DrumLane::tom, false);
-                ed->laneChanged();
+                p.setLaneHidden ((int) DrumLane::clap, true);
+                ed->resetLanes();
                 pump (50);
+                bool tomBack = false, clapBack = false;
+                for (auto l : lg.lanes) { tomBack |= l == DrumLane::tom; clapBack |= l == DrumLane::clap; }
+                check (tomBack && clapBack && ! p.isLaneHidden ((int) DrumLane::tom), "+ LANE → RESET LANES brings every standard lane back");
             }
         }
         {   // the lane lock (was KEEP): padlock + message

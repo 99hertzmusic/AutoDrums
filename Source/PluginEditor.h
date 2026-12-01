@@ -158,10 +158,12 @@ public:
     void layoutGrid();
     void setExtraLanes (int n) { extraShown.reset(); for (int i = 0; i < juce::jlimit (0, 4, n); ++i) extraShown.set ((size_t) i); refreshLanes(); }
     void removeLane (DrumLane lane);
+    void resetLanes();   // + LANE → RESET LANES: every built-in lane shows again
     void setFinderHidden (bool hidden);
     int gridWidth() const;   // an extra lane: cleared and hidden (UNDO brings the hits back)
     LaneGrid& laneGrid() { return grid; }
     juce::String styleScreenName() const { return styleScreen.name; }
+    std::vector<juce::Button*> toolbar() { return { &mutateButton, &undoButton, &redoButton, &historyButton, &clearButton, &fillsButton, &soundsButton, &addLaneButton, &viewButton }; }
 
 private:
     void timerCallback() override;

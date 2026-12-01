@@ -649,7 +649,7 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     viewButton.setTooltip ("The pattern full size (for videos). Press again to go back.");
     viewButton.onClick = [this] { setBigView (! bigView); };
     addAndMakeVisible (viewButton);
-    addLaneButton.setTooltip ("Add an extra lane (up to 4). Right-click a lane's name to remove it.");
+    addLaneButton.setTooltip ("Add a lane, bring back one you removed, or RESET LANES to get all the standard lanes back");
     addAndMakeVisible (clearButton);
     clearButton.setTooltip ("Clear every hit (locked lanes stay). UNDO brings them back");
     clearButton.onClick = [this] { proc.clearPattern(); laneChanged(); };
@@ -664,18 +664,23 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
             }
             refreshLanes();
         };
-        juce::PopupMenu m;   // lanes removed with × come back from here
+        juce::PopupMenu m;   // same look as HISTORY: header, capitals
+        m.addSectionHeader ("LANES");
+        int extras = 0;
+        for (int i = 0; i < 4; ++i) if (extraShown.test ((size_t) i)) ++extras;
+        m.addItem (1000, "NEW LANE", extras < 4);
+        bool anyHidden = false;
         for (auto l : AutoDrumsAudioProcessor::displayLanes())
-            if (proc.isLaneHidden ((int) l)) m.addItem (1 + (int) l, "Bring back " + proc.laneTitle (l).toUpperCase());
-        if (m.getNumItems() == 0) { addNew(); return; }
+            if (proc.isLaneHidden ((int) l)) { anyHidden = true; m.addItem (1 + (int) l, "BRING BACK " + proc.laneTitle (l).toUpperCase()); }
         m.addSeparator();
-        m.addItem (1000, "New lane");
+        m.addItem (2000, "RESET LANES (all the standard lanes back)", anyHidden);
         juce::Component::SafePointer<AutoDrumsAudioProcessorEditor> safe (this);
         m.setLookAndFeel (&getLookAndFeel());
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addLaneButton), [safe, addNew] (int r)
         {
             if (safe == nullptr || r <= 0) return;
             if (r == 1000) { addNew(); return; }
+            if (r == 2000) { safe->resetLanes(); return; }
             safe->proc.setLaneHidden (r - 1, false);
             safe->refreshLanes();
         });
@@ -844,6 +849,12 @@ void AutoDrumsAudioProcessorEditor::setFinderHidden (bool hidden)
     resized();
     refreshLanes();
     repaint();
+}
+
+void AutoDrumsAudioProcessorEditor::resetLanes()
+{
+    for (auto l : AutoDrumsAudioProcessor::displayLanes()) proc.setLaneHidden ((int) l, false);
+    refreshLanes();
 }
 
 void AutoDrumsAudioProcessorEditor::removeLane (DrumLane lane)
@@ -1036,17 +1047,18 @@ void AutoDrumsAudioProcessorEditor::resized()
     const auto finderButtonArea = juce::Rectangle<int> (proc.finderHidden ? W - padX - 150 : finderX, 122, 150, 38);
     finderButton.setBounds (finderButtonArea);
     auto strip = juce::Rectangle<int> (padX, 122, proc.finderHidden ? finderButtonArea.getX() - 12 - padX : gridW, 38);
-    fillsButton.setBounds (strip.removeFromLeft (148)); strip.removeFromLeft (5);
-    mutateButton.setBounds (strip.removeFromLeft (84)); strip.removeFromLeft (6);   // back on the toolbar (Sam, 1 Dec)
-    undoButton.setBounds (strip.removeFromLeft (56)); strip.removeFromLeft (3);
-    redoButton.setBounds (strip.removeFromLeft (56)); strip.removeFromLeft (5);
-    historyButton.setBounds (strip.removeFromLeft (78)); strip.removeFromLeft (5);
-    soundsButton.setBounds (strip.removeFromLeft (122));
-    addLaneButton.setBounds (strip.removeFromRight (64));
-    strip.removeFromRight (5);
-    viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (96));
-    clearButton.setBounds (padX + LaneGrid::nameW - 6 - 64, gridY - 4, 64, 24);   // above the lane names, at the grid's header line
-    for (auto* b : { &historyButton, &soundsButton, &addLaneButton }) b->setVisible (! bigView);
+    // MUTATE UNDO REDO HISTORY CLEAR | FILLS RANDOM SOUNDS + LANE ... FULL VIEW (Sam, 1 Dec)
+    mutateButton.setBounds (strip.removeFromLeft (76)); strip.removeFromLeft (4);
+    undoButton.setBounds (strip.removeFromLeft (54)); strip.removeFromLeft (3);
+    redoButton.setBounds (strip.removeFromLeft (54)); strip.removeFromLeft (4);
+    historyButton.setBounds (strip.removeFromLeft (74)); strip.removeFromLeft (4);
+    clearButton.setBounds (strip.removeFromLeft (60)); strip.removeFromLeft (10);
+    fillsButton.setBounds (strip.removeFromLeft (122)); strip.removeFromLeft (4);
+    soundsButton.setBounds (strip.removeFromLeft (118)); strip.removeFromLeft (4);
+    addLaneButton.setBounds (strip.removeFromLeft (62));
+    strip.removeFromRight (2);
+    viewButton.setBounds (bigView ? juce::Rectangle<int> (W - padX - 110, 122, 110, 38) : strip.removeFromRight (88));
+    for (auto* b : { &historyButton, &soundsButton, &addLaneButton, &clearButton }) b->setVisible (! bigView);
     layoutGrid();
     finder.setBounds (finderX, gridY, W - padX - finderX, mainY + mainH - gridY);
 

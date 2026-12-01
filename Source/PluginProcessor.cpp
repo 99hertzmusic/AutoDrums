@@ -1365,7 +1365,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoDrumsAudioProcessor::cre
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "amount", 2 }, "Random Amount", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.10f));
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "fills", 2 }, "Fills", juce::StringArray { "Off", "Every 4", "Every 8", "Auto" }, 3));
+        juce::ParameterID { "fills", 2 }, "Fills", juce::StringArray { "Off", "Every 4", "Every 8", "Auto" }, 0));   // fills off until you ask for them (Sam, 1 Dec)
 
     return { params.begin(), params.end() };
 }
