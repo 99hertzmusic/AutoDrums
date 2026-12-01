@@ -274,8 +274,8 @@ void LaneGrid::paint (juce::Graphics& g)
                         g.fillRoundedRectangle (c.reduced (1.0f), 2.5f);
                     }
                     else
-                    {   // the fade IS the velocity (Sam, 1 Dec): 70% looks 70%, velocity 120 of 127 and up = full colour
-                        const float v = juce::jmin (1.0f, st.velocity * 127.0f / 120.0f);
+                    {   // the fade IS the velocity (Sam, 1 Dec): 70% looks 70%, only 127 = full colour
+                        const float v = juce::jlimit (0.0f, 1.0f, st.velocity);
                         g.setColour (col.withAlpha (juce::jmax (0.12f, v)));   // (a very soft hit stays just visible)
                         g.fillRoundedRectangle (c.reduced (2.0f), 2.5f);
                         if (r == velRow && s == velStep)
