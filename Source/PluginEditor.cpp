@@ -274,10 +274,9 @@ void LaneGrid::paint (juce::Graphics& g)
                         g.fillRoundedRectangle (c.reduced (1.0f), 2.5f);
                     }
                     else
-                    {   // quiet hits (ghosts, soft hats) look faded; normal hits full (the small human variation
-                        // between 0.7 and 1 stays full colour, so a plain groove doesn't look patchy). Turned down by hand: exact.
-                        const float v = st.userVel ? st.velocity : (st.velocity >= 0.7f ? 1.0f : st.velocity / 0.7f * 0.75f);
-                        g.setColour (col.withMultipliedBrightness (0.35f + 0.65f * v).withAlpha (0.45f + 0.55f * v));
+                    {   // the fade IS the velocity (Sam, 1 Dec): 70% looks 70%, velocity 120 of 127 and up = full colour
+                        const float v = juce::jmin (1.0f, st.velocity * 127.0f / 120.0f);
+                        g.setColour (col.withAlpha (juce::jmax (0.12f, v)));   // (a very soft hit stays just visible)
                         g.fillRoundedRectangle (c.reduced (2.0f), 2.5f);
                         if (r == velRow && s == velStep)
                         {
