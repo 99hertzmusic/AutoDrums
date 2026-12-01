@@ -563,7 +563,7 @@ void AutoDrumsAudioProcessor::writeClassicHouseLocked()
     static const Row rows[] {
         { DrumLane::kick,      "X...X...X...X...", 1.0f  },
         { DrumLane::clap,      "....X.......X...", 0.9f  },
-        { DrumLane::snare,     "......x.........", 0.45f },
+        { DrumLane::snare,     "......x.........", 0.9f  },   // full, like Sam's reference (it was a hidden 0.45 ghost)
         { DrumLane::closedHat, "XX.X...X...XX..X", 0.7f  },
         { DrumLane::openHat,   "..X...X...X...X.", 0.8f  },
         { DrumLane::rim,       ".............X..", 0.6f  },
