@@ -1,10 +1,11 @@
 // AutoDrums 2.0 offline tests.
-//   AutoDrumsTest <outdir> [train] [accuracy] [similar] [stress] [engine] [licence] [ui] [demo]
+//   AutoDrumsTest <outdir> [train] [accuracy] [similar] [stress] [engine] [licence] [ui] [demo] [video] [page]
 // No section names = all except train / demo. Env: AUTODRUMS_DATA_DIR is set per section (temp library dirs).
 //   AUTODRUMS_KEY_TRIAL / AUTODRUMS_KEY_OTHER / AUTODRUMS_KEY_ALL: keys minted by ~/tools/99hertz-toolkit/licence.php
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "UI/Look.h"
 #include "Finder/DrumAnalysis.h"
 #include "Finder/DrumLibrary.h"
 #include "Styles.h"
@@ -1935,6 +1936,299 @@ static void videoGenreBuild (const juce::File& outDir)
     unsetenv ("AUTODRUMS_DATA_DIR");
 }
 
+// ── Sales-page video (Sam, 2 Dec 2026): 1920x1080, the 2.1 UI full frame + one caption line ─────────────
+// Classic 4x4 at 124 BPM on the factory house kit + Sam's own kits in DRUM FINDER. Each step is a real click on the
+// real editor (offscreen); the audio is the processor's own output for the same frames, split at each event so a
+// change lands on the sample it happens at. Writes <outDir>/page video/: frames.mp4 (silent), audio.wav, timeline.txt.
+namespace pagevid
+{
+    struct Ev
+    {
+        double t;                              // seconds
+        std::function<void()> act;             // runs at exactly t (audio is split there)
+        std::function<juce::Point<int>()> at;  // where the cursor clicks (editor coords), or null
+        juce::Button* press = nullptr;         // drawn held down around t
+        juce::String caption;                  // a new caption line from here (empty = keep)
+    };
+
+    static juce::Path arrow()
+    {
+        juce::Path p;   // a plain pointer, tip at 0,0
+        p.startNewSubPath (0, 0); p.lineTo (0, 21); p.lineTo (5, 16); p.lineTo (9, 25); p.lineTo (12.5f, 23.5f);
+        p.lineTo (8.5f, 15); p.lineTo (15, 15); p.closeSubPath();
+        return p;
+    }
+
+    static void drawCursor (juce::Graphics& g, juce::Point<float> pos, float pressAmt, juce::Colour accent, float ring)
+    {
+        if (ring >= 0.0f && ring < 1.0f)
+        {
+            const float r = 10.0f + 26.0f * ring;
+            g.setColour (accent.withAlpha (0.75f * (1.0f - ring)));
+            g.drawEllipse (pos.x - r, pos.y - r, r * 2, r * 2, 3.0f);
+        }
+        auto p = arrow();
+        const float s = 1.45f * (1.0f - 0.12f * pressAmt);
+        p.applyTransform (juce::AffineTransform::scale (s).translated (pos));
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillPath (p, juce::AffineTransform::translation (2, 3));
+        g.setColour (juce::Colours::white);
+        g.fillPath (p);
+        g.setColour (juce::Colours::black);
+        g.strokePath (p, juce::PathStrokeType (1.6f));
+    }
+
+    static float ease (float x) { x = juce::jlimit (0.0f, 1.0f, x); return x * x * (3.0f - 2.0f * x); }
+}
+
+static void pageVideo (const juce::File& outDir)
+{
+    using namespace pagevid;
+    std::printf ("\n== page video (1920x1080) ==\n");
+    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrumsTest-page");
+    tmp.deleteRecursively();
+    setenv ("AUTODRUMS_DATA_DIR", tmp.getFullPathName().toRawUTF8(), 1);
+    auto dir = outDir.getChildFile ("page video");
+    dir.createDirectory();
+    constexpr int VW = 1920, VH = 1080, fps = 30;
+    constexpr double sr = 48000.0;
+    const int spf = (int) (sr / fps);
+    FakeHead head; head.bpm = 124.0; head.ppq = 0.0;
+    AutoDrumsAudioProcessor p;
+    p.setPlayHead (&head);
+    p.prepareToPlay (sr, spf);
+    hz::LicenceInfo li; li.kind = hz::LicenceInfo::pro; li.product = "autodrums"; p.setLicenceInfo (li);   // full version, no email on screen
+    for (auto d : ownKits()) p.library->addFolder (d);   // Sam's own packs only
+    p.library->waitUntilIdle (300000);
+    std::unique_ptr<AutoDrumsAudioProcessorEditor> ed (dynamic_cast<AutoDrumsAudioProcessorEditor*> (p.createEditor()));
+    pump (300);
+    check (ed->styleScreenName() == "NO PRESET", "page video: starts blank (NO PRESET)");
+
+    PresetPanel* panel = nullptr;
+    StyleScreen* screen = nullptr;
+    for (auto* c : ed->getChildren())
+    {
+        if (auto* pp = dynamic_cast<PresetPanel*> (c)) panel = pp;
+        if (auto* s = dynamic_cast<StyleScreen*> (c)) if (screen == nullptr || s->getWidth() > screen->getWidth()) screen = s;
+    }
+    juce::ListBox* finderList = nullptr;
+    for (auto* c : ed->finder.getChildren()) if (auto* lb = dynamic_cast<juce::ListBox*> (c)) finderList = lb;
+    check (panel != nullptr && screen != nullptr && finderList != nullptr, "page video: found the preset panel, style screen, finder list");
+    auto tb = ed->toolbar();   // MUTATE UNDO REDO HISTORY CLEAR FILLS SOUNDS +LANE VIEW
+    juce::Button* random = nullptr;
+    for (auto* c : ed->getChildren()) if (auto* b = dynamic_cast<juce::TextButton*> (c)) if (b->getButtonText() == "RANDOM") random = b;
+
+    auto centreOf = [&ed] (juce::Component& c) { return ed->getLocalArea (c.getParentComponent(), c.getBounds()).getCentre(); };
+    auto mouse = [] (juce::Component& c, juce::Point<int> pos, bool up)
+    {
+        juce::MouseEvent me (juce::Desktop::getInstance().getMainMouseSource(), pos.toFloat(), {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                             &c, &c, juce::Time::getCurrentTime(), pos.toFloat(), juce::Time::getCurrentTime(), 1, false);
+        if (up) c.mouseUp (me); else c.mouseMove (me);
+    };
+    const auto card = [&] { return panel->getLocalBounds().withSizeKeepingCentre (760, 620); };
+    const auto presetItem = [&] (int i) { auto c = card(); return juce::Rectangle<int> (c.getX() + 252, c.getY() + 74 + i * 44, c.getWidth() - 276, 40); };
+    int classic = -1;
+    for (int i = 0; i < styles::numPresets(); ++i) if (juce::String (styles::preset (i).name) == "Classic 4x4") classic = i;
+    int classicRow = 0;
+    for (int i = 0, k = 0; i < styles::numPresets(); ++i) if (styles::preset (i).style == styles::preset (classic).style) { if (i == classic) classicRow = k; ++k; }
+    auto laneRowCentre = [&] (DrumLane l)
+    {
+        auto& lg = ed->laneGrid();
+        int row = 0;
+        for (int r = 0; r < (int) lg.lanes.size(); ++r) if (lg.lanes[(size_t) r] == l) row = r;
+        return ed->getLocalArea (&lg, juce::Rectangle<int> (0, LaneGrid::headerH + row * lg.rowH, 30, lg.rowH)).getCentre().translated (0, 0);
+    };
+    auto finderRow = [&] (int r)
+    {
+        auto b = ed->getLocalArea (finderList->getParentComponent(), finderList->getBounds());
+        return juce::Point<int> (b.getX() + b.getWidth() / 3, b.getY() + 24 * r + 12);
+    };
+
+    // the FILLS ▾ menu, drawn with the plugin's own look (a real PopupMenu opens its own window, which an offscreen
+    // snapshot can't see); items exactly as PluginEditor.cpp builds them
+    bool menuOpen = false; int menuHot = -1;
+    juce::StringArray menuItems;
+    for (int f = 0; f < styles::numFillModes; ++f) menuItems.add (f == styles::fillsOff ? juce::String ("No fills") : juce::String (styles::fillsName (f)));
+    const int menuW = 180, menuRowH = 28;
+    auto menuArea = [&] { auto b = tb[5]->getBounds(); return juce::Rectangle<int> (b.getX(), b.getBottom() + 2, juce::jmax (menuW, b.getWidth()), 12 + menuRowH * menuItems.size()); };
+    auto menuItemCentre = [&] (int i) { auto a = menuArea(); return juce::Point<int> (a.getX() + 60, a.getY() + 6 + i * menuRowH + menuRowH / 2); };
+
+    const double bar = 4.0 * 60.0 / head.bpm;
+    const int totalBars = 28;
+    const double seconds = totalBars * bar;
+    std::vector<Ev> ev;
+    auto B = [bar] (double b) { return b * bar; };
+    auto fills = [&] (int f)
+    {
+        auto* prm = p.getApvts().getParameter ("fills");
+        const int old = (int) std::lround (p.getApvts().getRawParameterValue ("fills")->load());
+        if (f != old) prm->setValueNotifyingHost (prm->convertTo0to1 ((float) f));
+        p.applyFills (old, f != styles::fillsOff);
+        ed->laneChanged();
+    };
+    juce::String kickLog;
+    // 1. blank
+    ev.push_back ({ 0.0, nullptr, nullptr, nullptr, "A new AutoDrums: empty, NO PRESET." });
+    // 2. presets
+    ev.push_back ({ B (0.9), [&] { ed->openPresets(); }, [&] { return centreOf (*screen); }, nullptr, "Click the screen for presets. Pick one and it plays." });
+    ev.push_back ({ B (1.6), [&] { mouse (*panel, presetItem (classicRow).getCentre(), false); }, [&] { return ed->getLocalArea (panel, presetItem (classicRow)).getCentre().translated (-120, 0); }, nullptr, {} });
+    ev.push_back ({ B (2.0) - 0.02, [&] { mouse (*panel, presetItem (classicRow).getCentre(), true); }, [&] { return ed->getLocalArea (panel, presetItem (classicRow)).getCentre().translated (-120, 0); }, nullptr, {} });
+    ev.push_back ({ B (3.4), [&] { panel->setVisible (false); }, [&] { auto c = card(); return ed->getLocalArea (panel, juce::Rectangle<int> (c.getRight() - 100, c.getBottom() - 68, 76, 48)).getCentre(); }, nullptr, {} });
+    // RANDOM writes a beat
+    ev.push_back ({ B (6.0) - 0.02, [&] { p.randomizeMovementPattern(); ed->laneChanged(); }, [&] { return centreOf (*random); }, random, "RANDOM writes a new beat in the same style." });
+    // 3. lock a lane, RANDOM again
+    ev.push_back ({ B (8.4), [&] { ed->laneGrid().toggleLaneLock (DrumLane::closedHat); }, [&] { return laneRowCentre (DrumLane::closedHat).withX (ed->getLocalArea (&ed->laneGrid(), ed->laneGrid().getLocalBounds()).getX() + 13); }, nullptr, "Lock a lane. RANDOM leaves it alone." });
+    ev.push_back ({ B (10.0) - 0.02, [&] { p.randomizeMovementPattern(); ed->laneChanged(); }, [&] { return centreOf (*random); }, random, {} });
+    ev.push_back ({ B (12.0) - 0.02, [&] { p.randomizeMovementPattern(); ed->laneChanged(); }, [&] { return centreOf (*random); }, random, {} });
+    // 4. MUTATE
+    ev.push_back ({ B (14.0) - 0.02, [&] { p.mutatePattern(); ed->laneChanged(); }, [&] { return centreOf (*tb[0]); }, tb[0], "MUTATE: a few small changes to the beat you have." });
+    ev.push_back ({ B (15.0) - 0.02, [&] { p.mutatePattern(); ed->laneChanged(); }, [&] { return centreOf (*tb[0]); }, tb[0], {} });
+    // 5. FILLS ▾
+    ev.push_back ({ B (16.3), [&] { menuOpen = true; menuHot = -1; }, [&] { auto b = tb[5]->getBounds(); return juce::Point<int> (b.getRight() - 14, b.getCentreY()); }, nullptr, juce::String::fromUTF8 ("FILLS \xe2\x96\xbe sets how often a fill comes. Here: every 4 bars.") });
+    ev.push_back ({ B (16.85), [&] { menuHot = styles::fills4; }, [&] { return menuItemCentre (styles::fills4); }, nullptr, {} });
+    ev.push_back ({ B (17.2), [&] { menuOpen = false; fills (styles::fills4); }, [&] { return menuItemCentre (styles::fills4); }, nullptr, {} });
+    // 6. DRUM FINDER: swap the kick while it plays
+    ev.push_back ({ B (20.0) - 0.4, [&]
+    {
+        ed->selectLane (DrumLane::kick);
+        for (auto& fo : p.library->folders()) if (fo.contains ("House Drums Volume 1")) ed->finder.selectFolder (fo);   // house kicks for a house beat
+    }, [&] { return laneRowCentre (DrumLane::kick).translated (60, 0); }, nullptr, "DRUM FINDER: swap the kick while the beat plays." });
+    for (int k = 0; k < 3; ++k)
+    {
+        const int row = 1 + k * 2;
+        ev.push_back ({ B (21.0 + k) - 0.02, [&, row] { ed->finder.selectRow (row); kickLog << p.getLoadedSampleName (DrumLane::kick) << " / "; }, [&, row] { return finderRow (row); }, nullptr, {} });
+    }
+    // 7. CLEAR, then UNDO
+    ev.push_back ({ B (24.0) - 0.02, [&] { p.clearPattern(); ed->laneChanged(); }, [&] { return centreOf (*tb[4]); }, tb[4], "CLEAR empties the grid (locked lanes stay). UNDO brings it all back." });
+    ev.push_back ({ B (25.0) - 0.02, [&] { p.undo(); ed->laneChanged(); }, [&] { return centreOf (*tb[1]); }, tb[1], {} });
+    std::sort (ev.begin(), ev.end(), [] (const Ev& a, const Ev& b) { return a.t < b.t; });
+
+    auto mp4 = dir.getChildFile ("frames.mp4");
+    mp4.deleteFile();
+    const juce::String cmd = "/opt/homebrew/bin/ffmpeg -loglevel error -y -f rawvideo -pix_fmt bgra -s 1920x1080 -r 30 -i - -c:v libx264 -crf 12 -preset medium -pix_fmt yuv420p \""
+                             + mp4.getFullPathName() + "\"";
+    FILE* pipe = popen (cmd.toRawUTF8(), "w");
+    const int frames = (int) std::ceil (seconds * fps);
+    juce::AudioBuffer<float> all (2, frames * spf);
+    all.clear();
+    const float sc = 1.28f;
+    const int ew = juce::roundToInt (ed->getWidth() * sc), eh = juce::roundToInt (ed->getHeight() * sc);
+    const int ex = (VW - ew) / 2, ey = 22;
+    auto toFrame = [&] (juce::Point<int> e) { return juce::Point<float> (ex + e.x * sc, ey + e.y * sc); };
+    juce::Image frame (juce::Image::ARGB, VW, VH, true);
+    size_t next = 0;
+    juce::String caption, prevCaption, timeline;
+    double captionAt = -10.0;
+    // cursor path: rest at the last click, glide to the next one over the 0.55 s before it
+    juce::Point<float> cursorRest ((float) VW * 0.62f, (float) VH * 0.55f);
+    auto cursorAt = [&] (double t, float& pressAmt, float& ring)
+    {
+        pressAmt = 0.0f; ring = -1.0f;
+        juce::Point<float> from = cursorRest; double fromT = -1.0;
+        for (auto& e : ev)
+        {
+            if (! e.at) continue;
+            const auto pt = toFrame (e.at());
+            if (e.t <= t)
+            {
+                from = pt; fromT = e.t;
+                if (t - e.t < 0.45) ring = (float) ((t - e.t) / 0.45);
+                if (t - e.t < 0.12) pressAmt = 1.0f;
+                continue;
+            }
+            const double start = juce::jmax (fromT + 0.15, e.t - 0.55);
+            if (t < start) return from;
+            if (e.t - t < 0.06) pressAmt = 1.0f;
+            return from + (pt - from) * ease ((float) ((t - start) / (e.t - 0.06 - start)));
+        }
+        return from;
+    };
+    // cursor targets are computed once from live layout at the frame they're needed; cache them at event time
+    for (int f = 0; f < frames; ++f)
+    {
+        const double t0 = (double) f / fps, t1 = (double) (f + 1) / fps;
+        int done = 0;
+        while (done < spf)
+        {
+            const double tNow = t0 + done / sr;
+            if (next < ev.size() && ev[next].t <= tNow + 1e-9)
+            {
+                auto& e = ev[next++];
+                if (e.act) e.act();
+                if (e.caption.isNotEmpty()) { prevCaption = caption; caption = e.caption; captionAt = e.t; }
+                timeline << juce::String (e.t, 2) << " s  " << (e.caption.isNotEmpty() ? e.caption : juce::String ("  (click)")) << "\n";
+                continue;
+            }
+            int n = spf - done;
+            if (next < ev.size() && ev[next].t < t1) n = juce::jlimit (1, spf - done, (int) std::ceil ((ev[next].t - tNow) * sr));
+            juce::AudioBuffer<float> b (2, n); b.clear();
+            juce::MidiBuffer m;
+            p.processBlock (b, m);
+            head.ppq += n / sr * head.bpm / 60.0;
+            for (int c = 0; c < 2; ++c) all.copyFrom (c, f * spf + done, b, c, 0, n);
+            done += n;
+        }
+        // buttons held down around their click
+        for (auto& e : ev) if (e.press != nullptr)
+        {
+            const bool down = t0 > e.t - 0.07 && t0 < e.t + 0.12;
+            if (down) e.press->setState (juce::Button::buttonDown);
+            else if (e.press->getState() == juce::Button::buttonDown && t0 >= e.t + 0.12 && t0 < e.t + 0.2) e.press->setState (juce::Button::buttonNormal);
+        }
+        ed->tick();
+        pump (1);
+        {
+            juce::Graphics g (frame);
+            g.fillAll (juce::Colour (0xff0e0f11));
+            auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, sc);
+            g.drawImageAt (img, ex, ey);
+            if (menuOpen)
+            {
+                auto a = menuArea();
+                g.saveState();
+                g.addTransform (juce::AffineTransform::scale (sc).translated ((float) ex, (float) ey));
+                g.setColour (juce::Colours::black.withAlpha (0.5f));
+                g.fillRect (a.translated (3, 5));
+                g.setOrigin (a.getPosition());
+                g.reduceClipRegion (0, 0, a.getWidth(), a.getHeight());   // (the menu background is a fillAll)
+                auto& lf = ed->getLookAndFeel();
+                lf.drawPopupMenuBackground (g, a.getWidth(), a.getHeight());
+                const int cur = (int) std::lround (p.getApvts().getRawParameterValue ("fills")->load());
+                for (int i = 0; i < menuItems.size(); ++i)
+                    lf.drawPopupMenuItem (g, { 6, 6 + i * menuRowH, a.getWidth() - 12, menuRowH }, false, true, i == menuHot, i == cur, false, menuItems[i], {}, nullptr, nullptr);
+                g.restoreState();
+            }
+            // caption line under the plugin, cross-faded
+            const juce::Rectangle<int> capArea (0, ey + eh + 8, VW, VH - (ey + eh + 8) - 6);
+            const float k = juce::jlimit (0.0f, 1.0f, (float) ((t0 - captionAt) / 0.25));
+            g.setFont (Fonts::silkMed (34.0f, 0.04f));
+            if (k < 1.0f && prevCaption.isNotEmpty()) { g.setColour (Pal::silk.withAlpha (1.0f - k)); g.drawText (prevCaption, capArea, juce::Justification::centred); }
+            g.setColour (Pal::silk.withAlpha (k));
+            g.drawText (caption, capArea, juce::Justification::centred);
+            float pressAmt, ring;
+            const auto cp = cursorAt (t0, pressAmt, ring);
+            drawCursor (g, cp, pressAmt, Pal::accent, ring);
+        }
+        juce::Image::BitmapData bd (frame, juce::Image::BitmapData::readOnly);
+        for (int y = 0; y < VH; ++y) fwrite (bd.getLinePointer (y), 4, (size_t) VW, pipe);
+    }
+    pclose (pipe);
+    auto wav = dir.getChildFile ("audio.wav");
+    wav.deleteFile();
+    {
+        juce::WavAudioFormat fmt;   // 32-bit float: the mix can peak over 0 dBFS before the finish script sets the level
+        std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (new juce::FileOutputStream (wav), sr, 2, 32, {}, 0));
+        w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+    }
+    timeline << "kicks picked: " << kickLog << "\n";
+    dir.getChildFile ("timeline.txt").replaceWithText (timeline);
+    std::printf ("%s", timeline.toRawUTF8());
+    check (mp4.getSize() > 100000 && peakOf (all) > 0.05f && finite (all), "page video: frames + audio written (peak " + juce::String (peakOf (all), 2) + ", " + juce::String (seconds, 1) + " s)");
+    ed = nullptr;
+    p.setPlayHead (nullptr);
+    unsetenv ("AUTODRUMS_DATA_DIR");
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -1958,6 +2252,7 @@ int main (int argc, char** argv)
     if (only.contains ("genre")) videoGenreBuild (outDir);
     if (only.contains ("video")) { videoCapture (outDir, false, true); videoCapture (outDir, true, false); }
     if (only.contains ("rollers")) videoRollersBuild (outDir);
+    if (only.contains ("page")) pageVideo (outDir);   // the 1920x1080 sales-page video
     if (report.isNotEmpty()) outDir.getChildFile ("results.md").replaceWithText (report);
     std::printf ("\n%d passed, %d failed\n", passes, fails);
     return fails == 0 ? 0 : 1;

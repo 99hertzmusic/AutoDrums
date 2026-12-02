@@ -131,7 +131,7 @@ if(AUTODRUMS_BUILD_TEST)
     juce_generate_juce_header(AutoDrumsTest)
     target_sources(AutoDrumsTest PRIVATE Test/Main.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/FinderPanel.cpp ${AUTODRUMS_CORE_SOURCES})
     target_compile_definitions(AutoDrumsTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
-        ${AUTODRUMS_RULES_DEF} AUTODRUMS_TEST=1 JucePlugin_VersionString="2.0.0" JucePlugin_Name="AutoDrums" JUCE_MODAL_LOOPS_PERMITTED=1
+        ${AUTODRUMS_RULES_DEF} AUTODRUMS_TEST=1 JucePlugin_VersionString="${PROJECT_VERSION}" JucePlugin_Name="AutoDrums" JUCE_MODAL_LOOPS_PERMITTED=1
         JucePlugin_Build_Standalone=0)
     target_include_directories(AutoDrumsTest PRIVATE Source)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
