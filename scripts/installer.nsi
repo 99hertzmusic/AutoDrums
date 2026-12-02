@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
 Name "AutoDrums"
-!define PRODUCT_VERSION "1.0.2"
+!define PRODUCT_VERSION "2.1.0"
 !ifdef OUTFILE
   OutFile "${OUTFILE}"
 !else
