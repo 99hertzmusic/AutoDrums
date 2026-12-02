@@ -1225,7 +1225,7 @@ void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
     }
     g.setFont (Fonts::silkMed (12.0f, 0.06f));
     g.setColour (Pal::silkLo);
-    const juce::String foot = u ? juce::String (footTips[juce::jlimit (0, numFootTips - 1, footTip)])
+    const juce::String foot = u ? juce::String::fromUTF8 (footTips[juce::jlimit (0, numFootTips - 1, footTip)])
                                 : "Free: 4 styles, RANDOM / MUTATE / HISTORY, every 1.0 lane and your own samples. The upgrade adds DRUM FINDER, 6 more styles, all presets, RIM / SHAKER / TOM and KIT drag-out.";
     g.drawFittedText (foot, juce::Rectangle<int> (padX, H - 40, W - 2 * padX, 18), juce::Justification::centred, 1, 0.8f);
 }
