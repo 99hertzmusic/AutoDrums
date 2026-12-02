@@ -1138,12 +1138,6 @@ void AutoDrumsAudioProcessorEditor::renderBackground()
     if (bigView) return;
     g.fillRect ((float) padX, 568.0f, (float) (W - 2 * padX), 1.0f);
     if (! proc.finderHidden) g.fillRect ((float) finderX - 12.0f, 122.0f, 1.0f, (float) mainH - 4.0f);
-    if (! proc.finderHidden)
-    {   // DRUM FINDER's count / reading progress, next to its button
-        g.setFont (Fonts::led (11.5f, 0.06f));
-        glowText (g, finder.statusText(), juce::Rectangle<float> ((float) finderX + 160.0f, 122.0f, (float) (W - padX - finderX) - 160.0f, 38.0f),
-                  juce::Justification::centredRight, Pal::accent);
-    }
     drawScreen (g, waveArea.toFloat());
 }
 
@@ -1169,6 +1163,12 @@ void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
 {
     g.drawImage (background, getLocalBounds().toFloat());
     const bool u = proc.unlocked.load();
+    if (! bigView && ! proc.finderHidden)
+    {   // DRUM FINDER's count / reading progress, next to its button (was baked into the background: froze at "NO FOLDERS YET")
+        g.setFont (Fonts::led (11.5f, 0.06f));
+        glowText (g, finder.statusText(), juce::Rectangle<float> ((float) finderX + 160.0f, 122.0f, (float) (W - padX - finderX) - 160.0f, 38.0f),
+                  juce::Justification::centredRight, Pal::accent);
+    }
 
     if (bigView)
     {
