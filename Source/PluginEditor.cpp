@@ -1083,8 +1083,11 @@ void AutoDrumsAudioProcessorEditor::resized()
 
 void AutoDrumsAudioProcessorEditor::renderBackground()
 {
-    const float sc = 2.0f;
-    background = juce::Image (juce::Image::ARGB, (int) (W * sc), (int) (H * sc), true);
+    // 2.1.1: drawn on the CPU (SoftwareImageType) at the screen's real pixel scale, so it's copied 1:1. On Windows the
+    // default image type is a Direct2D GPU bitmap, and a customer (Ableton 12, Win 11) got coloured vertical lines
+    // baked into the background from it
+    const float sc = bgScale > 0.5f ? bgScale : 2.0f;
+    background = juce::Image (juce::Image::ARGB, (int) std::ceil (W * sc), (int) std::ceil (H * sc), true, juce::SoftwareImageType());
     juce::Graphics g (background);
     g.addTransform (juce::AffineTransform::scale (sc));
     g.setColour (juce::Colour (0xff0a0a0b)); g.fillAll();
@@ -1161,6 +1164,8 @@ void AutoDrumsAudioProcessorEditor::paintOverChildren (juce::Graphics& g)
 
 void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
 {
+    const float ps = g.getInternalContext().getPhysicalPixelScaleFactor();
+    if (ps > 0.5f && std::abs (ps - bgScale) > 0.01f) { bgScale = ps; renderBackground(); }
     g.drawImage (background, getLocalBounds().toFloat());
     const bool u = proc.unlocked.load();
     if (! bigView && ! proc.finderHidden)

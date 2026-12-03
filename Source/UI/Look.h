@@ -131,7 +131,7 @@ public:
         auto& img = bodies[D];
         if (img.isValid()) return img;
         const float sc = 2.0f;
-        img = juce::Image (juce::Image::ARGB, (int) (D * sc), (int) (D * sc) + (int) (D * 0.2f * sc), true);
+        img = juce::Image (juce::Image::ARGB, (int) (D * sc), (int) (D * sc) + (int) (D * 0.2f * sc), true, juce::SoftwareImageType());   // CPU-drawn (Direct2D artefacts on Windows)
         juce::Graphics g (img);
         g.addTransform (juce::AffineTransform::scale (sc));
         const float R = D * 0.5f;

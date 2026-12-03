@@ -204,6 +204,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 
     juce::Image background;
+    float bgScale = 0.0f;   // the pixel scale the background was drawn at (0 = not known yet: 2x)
     juce::Rectangle<int> waveArea, infoArea;
     int seenLicenceVersion = -1;
     juce::String lastInfo;
