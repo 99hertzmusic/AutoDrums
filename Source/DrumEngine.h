@@ -562,6 +562,8 @@ public:
         const juce::AudioBuffer<float>& buf() const { static const juce::AudioBuffer<float> none; return data != nullptr ? *data : none; }
     };
 
+    uint64_t getTriggerCount() const { return triggerCount; }   // hits fired so far (offline tests count doubled / missing hits)
+
     SampleSlot getSlot (DrumLane lane) const { return sampleSlots[(size_t) lane]; }   // shares the audio (for UNDO)
 
     static bool decodeFile (juce::AudioFormatReader* reader, const juce::File& file, SampleSlot& slot, double maxSeconds = 12.0)
@@ -606,6 +608,8 @@ private:
         bool sample = false;
         float samplePos = 0.0f;
         float pitchRatio = 1.0f;
+        int fadeLeft = -1;   // >= 0: fading out (jump / stop), samples left
+        int fadeLen = 0;
         std::shared_ptr<const juce::AudioBuffer<float>> data;
     };
 
@@ -631,6 +635,7 @@ private:
     static constexpr int unsetStep = std::numeric_limits<int>::min();
     int lastStep = -1;
     int lastAbsoluteStep = unsetStep;
+    uint64_t triggerCount = 0;
     std::bitset<laneCount> soloMask;
     std::bitset<laneCount> muteMask;
     std::bitset<laneCount> lockedMask;
@@ -765,45 +770,61 @@ private:
         const auto ppq = position != nullptr ? position->getPpqPosition() : std::optional<double>();
         const auto loopPoints = position != nullptr && position->getIsLooping() ? position->getLoopPoints()
                                                                                 : std::optional<juce::AudioPlayHead::LoopPoints>();
-        const auto loopEndStep = loopPoints.hasValue() && loopPoints->ppqEnd > loopPoints->ppqStart
-                                   ? std::optional<double> (loopPoints->ppqEnd * 4.0)
-                                   : std::optional<double>();
+        const bool hostLoop = loopPoints.hasValue() && loopPoints->ppqEnd > loopPoints->ppqStart;
+        const auto loopStartStep = hostLoop ? loopPoints->ppqStart * 4.0 : 0.0;
+        const auto loopEndStep = hostLoop ? loopPoints->ppqEnd * 4.0 : 0.0;
+        const auto loopLengthSteps = loopEndStep - loopStartStep;
 
         if (position != nullptr && ! position->getIsPlaying())
         {
-            activeVoices.clear();
+            fadeOutVoices();
             lastStep = -1;
             lastAbsoluteStep = unsetStep;
             currentStep.store (-1);
             return;
         }
 
+        // Hosts (Logic) wrap the cycle in the middle of a block but report only the block start's ppq, so the
+        // block runs on past the loop end. Fold that part back to the loop start: the cycle's first step then fires
+        // on the exact sample of the wrap, and the next block (which starts at loop start + the overshoot) carries on
+        // from there with no jump. Only while the block starts inside the cycle: a playhead past the cycle plays on.
+        const auto blockStartStep = ppq.hasValue() ? *ppq * 4.0 : 0.0;
+        const bool foldAtLoopEnd = ppq.hasValue() && hostLoop && blockStartStep < loopEndStep;
+
         for (int sample = 0; sample < numSamples; ++sample)
         {
             double stepPhase = 0.0;
 
             if (ppq.hasValue())
-                stepPhase = (*ppq * 4.0) + ((double) sample / samplesPerStep);
+            {
+                stepPhase = blockStartStep + ((double) sample / samplesPerStep);
+                if (foldAtLoopEnd && stepPhase >= loopEndStep)
+                    stepPhase = loopStartStep + std::fmod (stepPhase - loopEndStep, loopLengthSteps);
+            }
             else
                 stepPhase = freeRunSamples / samplesPerStep;
 
             const auto absoluteStep = (int) std::floor (stepPhase);
             const auto step = positiveModulo (absoluteStep, patternBars * stepsPerBar);
-            const auto stepStart = std::floor (stepPhase);
-            const auto localPhase = stepPhase - stepStart;
-            const auto crossedHostLoopEnd = loopEndStep.has_value() && stepPhase >= *loopEndStep;
 
             if (ppq.hasValue()
                 && lastAbsoluteStep != unsetStep
                 && absoluteStep != lastAbsoluteStep
                 && absoluteStep != lastAbsoluteStep + 1)
             {
-                activeVoices.clear();
+                // Back to the cycle start after its last step = the loop going round: ringing hits carry on into the
+                // new cycle like straight playback. Any other jump (relocate, scrub): fade out what's ringing.
+                const bool cycleWrap = hostLoop
+                                       && lastAbsoluteStep + 1 >= (int) std::ceil (loopEndStep - 1.0e-6)
+                                       && stepPhase >= loopStartStep - 0.5
+                                       && stepPhase < loopStartStep + 1.0;
+                if (! cycleWrap)
+                    fadeOutVoices();
                 lastStep = -1;
                 lastAbsoluteStep = absoluteStep - 1;
             }
 
-            if (absoluteStep != lastAbsoluteStep && localPhase >= 0.0 && ! crossedHostLoopEnd)
+            if (absoluteStep != lastAbsoluteStep)
             {
                 triggerStep (step, sample, samplesPerStep);
                 currentStep.store (step);
@@ -812,6 +833,27 @@ private:
             }
 
             freeRunSamples += 1.0;
+        }
+    }
+
+    // Jump or stop: ringing voices fade out over ~4 ms instead of being cut (a hard cut clicks); hits that haven't
+    // started yet (swung, scheduled past this block) belong to the old position and are dropped.
+    void fadeOutVoices()
+    {
+        const auto fadeSamples = juce::jmax (16, (int) std::round (sr * 0.004));
+        for (auto it = activeVoices.begin(); it != activeVoices.end();)
+        {
+            if (it->age <= it->offset)
+            {
+                it = activeVoices.erase (it);
+                continue;
+            }
+            if (it->fadeLeft < 0)
+            {
+                it->fadeLen = fadeSamples;
+                it->fadeLeft = fadeSamples;
+            }
+            ++it;
         }
     }
 
@@ -861,6 +903,7 @@ private:
 
     void trigger (DrumLane lane, int offset, float velocity)
     {
+        ++triggerCount;
         Voice voice;
         voice.lane = lane;
         voice.offset = offset;
@@ -882,7 +925,7 @@ private:
         for (auto it = activeVoices.begin(); it != activeVoices.end();)
         {
             renderVoice (*it, output);
-            if (it->age >= it->length + it->offset)
+            if (it->age >= it->length + it->offset || it->fadeLeft == 0)
                 it = activeVoices.erase (it);
             else
                 ++it;
@@ -896,12 +939,16 @@ private:
 
         for (int i = 0; i < samples; ++i)
         {
+            if (voice.fadeLeft == 0)
+                break;
             const auto local = voice.age - voice.offset;
             if (local >= 0 && local < voice.length)
             {
-                const auto s = (voice.sample ? sampleValue (voice)
-                                             : synthValue (voice.lane, local, voice.length))
-                               * ampEnvelope (voice.lane, local, voice.length);
+                auto s = (voice.sample ? sampleValue (voice)
+                                       : synthValue (voice.lane, local, voice.length))
+                         * ampEnvelope (voice.lane, local, voice.length);
+                if (voice.fadeLeft > 0)
+                    s *= (float) voice.fadeLeft-- / (float) voice.fadeLen;
                 for (int ch = 0; ch < channels; ++ch)
                     output.addSample (ch, i, s * voice.velocity);
 
