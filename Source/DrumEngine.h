@@ -638,9 +638,49 @@ public:
         return decodeFile (reader.get(), file, slot);
     }
 
+    // Where the sound really starts: the first sample above -50 dB under the sample's peak (and above -70 dBFS),
+    // stepped back to the zero crossing just before it (max 1 ms) so the attack starts clean, with no click.
+    // 0 = it already starts on the sound. (Sam, 8 Dec 2026: silence at the start of a kick makes it late.)
+    static int soundStart (const juce::AudioBuffer<float>& b)
+    {
+        const int n = b.getNumSamples(), chs = b.getNumChannels();
+        if (n == 0 || chs == 0) return 0;
+        float peak = 0.0f;
+        for (int c = 0; c < chs; ++c) peak = juce::jmax (peak, b.getMagnitude (c, 0, n));
+        if (peak <= 0.0f) return 0;
+        const float thr = juce::jmax (peak * 0.0031623f, 0.00031623f);   // -50 dB under the peak, at least -70 dBFS
+        auto mag = [&] (int i) { float m = 0.0f; for (int c = 0; c < chs; ++c) m = juce::jmax (m, std::abs (b.getSample (c, i))); return m; };
+        auto sum = [&] (int i) { float v = 0.0f; for (int c = 0; c < chs; ++c) v += b.getSample (c, i); return v; };
+        int first = 0;
+        while (first < n && mag (first) <= thr) ++first;
+        if (first == 0 || first >= n) return 0;
+        // back to the zero crossing before the first loud sample (keeps the very start of the attack)
+        constexpr int maxBack = 48;   // ~1 ms
+        int start = first;
+        for (int i = first; i > juce::jmax (0, first - maxBack); --i)
+        {
+            const float v = sum (i), u = sum (i - 1);
+            if (u == 0.0f || (u < 0.0f) != (v < 0.0f)) { start = i - 1; break; }
+        }
+        return start;
+    }
+
+    // The slot with the silence before its sound removed (shares the audio when there's nothing to trim).
+    static void trimLeadingSilence (SampleSlot& slot)
+    {
+        if (slot.data == nullptr) return;
+        const auto& src = *slot.data;
+        const int start = soundStart (src);
+        if (start <= 0) return;
+        auto b = std::make_shared<juce::AudioBuffer<float>> (src.getNumChannels(), src.getNumSamples() - start);
+        for (int c = 0; c < src.getNumChannels(); ++c) b->copyFrom (c, 0, src, c, start, b->getNumSamples());
+        slot.data = b;
+    }
+
     // Returns the old sample data (keep it alive off the audio thread until voices let go of it).
     std::shared_ptr<const juce::AudioBuffer<float>> installSlot (DrumLane lane, SampleSlot&& slot)
     {
+        trimLeadingSilence (slot);
         auto old = sampleSlots[(size_t) lane].data;
         sampleSlots[(size_t) lane] = std::move (slot);
         return old;

@@ -67,6 +67,7 @@ public:
     juce::String getLoadedSampleName (DrumLane lane) const { const juce::ScopedLock l (engineLock); return engine.getSampleName (lane); }
     juce::String getLoadedSampleKey (DrumLane lane) const  { const juce::ScopedLock l (engineLock); return engine.getSampleKey (lane); }
     juce::String getSamplePath (DrumLane lane) const       { const juce::ScopedLock l (engineLock); return engine.getSamplePath (lane); }
+    DrumEngine::SampleSlot getSlotForTest (DrumLane lane) const { const juce::ScopedLock l (engineLock); return engine.getSlot (lane); }
     std::vector<float> getWaveformPeaks (DrumLane lane, int bins) const    { const juce::ScopedLock l (engineLock); return engine.getWaveformPeaks (lane, bins); }
     std::vector<float> getRawWaveformPeaks (DrumLane lane, int bins) const { const juce::ScopedLock l (engineLock); return engine.getRawWaveformPeaks (lane, bins); }
 

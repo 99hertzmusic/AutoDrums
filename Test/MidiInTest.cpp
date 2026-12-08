@@ -476,6 +476,55 @@ void licences (const juce::File& outDir)
 }
 }
 
+// Leading silence (Sam, 8 Dec 2026: "if there is any silence at the start of a sample it also cuts it off... for kicks
+// this is a nightmare"): every sample put on a lane starts where its sound starts.
+static void silenceTrim()
+{
+    std::printf ("\n== Silence at the start of a sample is cut ==\n");
+    auto kick = [] (int pad, float floorLevel)
+    {
+        juce::AudioBuffer<float> b (2, pad + 9600);
+        juce::Random r (7);
+        for (int i = 0; i < b.getNumSamples(); ++i)
+        {
+            float v = floorLevel * (r.nextFloat() * 2.0f - 1.0f);   // noise floor / dither before the hit
+            if (i >= pad) { const float t = (float) (i - pad) / 48000.0f; v = 0.9f * std::exp (-t * 18.0f) * std::sin (2.0f * juce::MathConstants<float>::pi * (55.0f + 120.0f * std::exp (-t * 40.0f)) * t); }
+            b.setSample (0, i, v); b.setSample (1, i, v);
+        }
+        return b;
+    };
+    {
+        const auto b = kick (2400, 0.0f);   // 50 ms of digital silence
+        const int st = DrumEngine::soundStart (b);
+        check (st >= 2400 - 48 && st <= 2401, "50 ms of silence before a kick: starts at the hit (" + juce::String (st) + " of 2400)");
+    }
+    {
+        const auto b = kick (4800, 0.00005f);   // 100 ms of -86 dB noise floor
+        const int st = DrumEngine::soundStart (b);
+        check (st >= 4800 - 48 && st <= 4801, "100 ms of noise floor before a kick: starts at the hit (" + juce::String (st) + ")");
+    }
+    check (DrumEngine::soundStart (kick (0, 0.0f)) == 0, "a kick that starts on the hit is left alone");
+    { juce::AudioBuffer<float> z (2, 1000); z.clear(); check (DrumEngine::soundStart (z) == 0, "a silent file is left alone"); }
+    {
+        // through the real load path: a WAV with 30 ms of silence first
+        auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ad-trim-kick.wav");
+        f.deleteFile();
+        const auto b = kick (1440, 0.0f);
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), 48000.0, 2, 24, {}, 0));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        AutoDrumsAudioProcessor p;
+        check (p.loadSample (DrumLane::kick, f), "kick WAV with silence first loads");
+        const auto slot = p.getSlotForTest (DrumLane::kick);
+        const auto& sb = slot.buf();
+        check (sb.getNumSamples() <= b.getNumSamples() - 1440 + 48 && sb.getNumSamples() >= b.getNumSamples() - 1441, "the lane's sample has the 30 ms cut off (" + juce::String (b.getNumSamples() - sb.getNumSamples()) + " samples)");
+        check (std::abs (sb.getSample (0, 0)) < 0.01f, "it starts on a zero crossing (no click)");
+        f.deleteFile();
+    }
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -491,6 +540,7 @@ int main (int argc, char** argv)
     state();
     ui (outDir);
     licences (outDir);
+    silenceTrim();
 
     unsetenv ("AUTODRUMS_DATA_DIR");
     std::printf ("\n%d passed, %d failed\n", passes, fails);
