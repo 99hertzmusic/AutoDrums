@@ -190,6 +190,7 @@ void AutoDrumsAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     engine.setLockedMask (locked);
 
     engine.setFallbackBpm (lastKnownBpm.load());
+    engine.setNonRealtime (isNonRealtime());   // offline bounce: no mid-block cycle fold (renders straight past the loop end)
     engine.render (buffer, midi, position.hasValue() ? &*position : nullptr, enabled);
 
     buffer.applyGain (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()));

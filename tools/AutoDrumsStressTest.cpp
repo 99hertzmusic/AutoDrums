@@ -1,6 +1,15 @@
 #include <JuceHeader.h>
 #include <bitset>
+#ifndef AUTODRUMS_BEFORE_212_FIX
+ #define AUTODRUMS_TEST_HOOKS 1
+#endif
 #include "../Source/DrumEngine.h"
+
+#ifdef AUTODRUMS_BEFORE_212_FIX   // builds the tests against the first 2.1.2 engine for before/after numbers
+ #define SET_OFFLINE(engine, offline) juce::ignoreUnused (engine, offline)
+#else
+ #define SET_OFFLINE(engine, offline) (engine).setNonRealtime (offline)
+#endif
 
 namespace
 {
@@ -203,6 +212,11 @@ struct HostSim
     double loopStartPpq = 0.0, loopEndPpq = 4.0;
     bool looping = true;
     bool splitAtLoopEnd = false;   // some hosts end the block exactly at the cycle end
+    bool wraps = true;             // false: reports the cycle but renders straight on past its end (bounce + tail)
+    bool nonRealtime = false;      // offline render (bounce)
+    bool boundaryWrap = false;     // wraps only at a block boundary, boundaryOffset samples after (+) / before (-) the loop end
+    int boundaryOffset = 0;
+    bool landExact = false;        // boundary wrap lands exactly on loop start (else loop start + the overshoot)
 
     // Renders totalSamples from startPpq in host-sized blocks into out (mono sum of channel 0).
     void run (DrumEngine& engine, int blockSize, int totalSamples, double startPpq, std::vector<float>& out) const
@@ -213,11 +227,18 @@ struct HostSim
         out.assign ((size_t) totalSamples, 0.0f);
         juce::AudioBuffer<float> block (2, blockSize);
         juce::MidiBuffer midi;
+        SET_OFFLINE (engine, nonRealtime);
+        const auto wrapAt = loopEnd + (boundaryWrap ? boundaryOffset : 0);
         for (int done = 0; done < totalSamples;)
         {
             auto len = juce::jmin (blockSize, totalSamples - done);
-            if (looping && splitAtLoopEnd && pos < loopEnd)
-                len = juce::jmax (1, juce::jmin (len, (int) std::ceil (loopEnd - pos - 1.0e-9)));
+            if (looping && wraps && (splitAtLoopEnd || boundaryWrap) && pos < wrapAt)
+            {
+                const auto rem = (int) std::ceil (wrapAt - pos - 1.0e-9);
+                len = juce::jmax (1, juce::jmin (len, rem));
+                if (boundaryWrap && rem > blockSize && rem < 2 * blockSize)
+                    len = rem - blockSize;   // so that exactly one block runs from before the loop end to the wrap
+            }
             juce::AudioPlayHead::PositionInfo p;
             p.setBpm (bpm);
             p.setIsPlaying (true);
@@ -229,8 +250,15 @@ struct HostSim
             std::copy (view.getReadPointer (0), view.getReadPointer (0) + len, out.begin() + done);
             done += len;
             pos += len;
-            if (looping && pos >= loopEnd && pos - len < loopEnd)
-                pos = loopStart + (pos - loopEnd);
+            if (! looping || ! wraps)
+                continue;
+            if (boundaryWrap)
+            {
+                if (pos >= wrapAt && pos - len < wrapAt)
+                    pos = landExact ? loopStart : loopStart + juce::jmax (0.0, pos - loopEnd);
+            }
+            else if (pos >= loopEnd && pos - len < loopEnd)
+                pos = loopStart + std::fmod (pos - loopEnd, loopEnd - loopStart);   // a cycle shorter than a block wraps more than once
         }
     }
 };
@@ -433,8 +461,301 @@ bool relocateFadesRingingVoices()
     double atStop = 0.0;
     for (int i = 3072; i < 4096; ++i) atStop = juce::jmax (atStop, (double) std::abs (z[(size_t) i] - z[(size_t) i - 1]));
 
-    std::printf ("  RELOCATE/STOP: kick tail max sample step %.4f; at relocate %.4f; at stop %.4f\n", tail, atJump, atStop);
-    return atJump <= tail * 1.5 && atStop <= tail * 1.5;
+    // the 4 ms fade (176 samples) must reach silence: nothing left 4 ms + a small margin after the jump / stop
+    double leftAfterJump = 0.0, leftAfterStop = 0.0;
+    for (int i = 3072 + 176 + 16; i < 4096; ++i)
+    {
+        leftAfterJump = juce::jmax (leftAfterJump, (double) std::abs (y[(size_t) i]));
+        leftAfterStop = juce::jmax (leftAfterStop, (double) std::abs (z[(size_t) i]));
+    }
+    std::printf ("  RELOCATE/STOP: kick tail max sample step %.4f; at relocate %.4f; at stop %.4f; left 4 ms after: relocate %.7f, stop %.7f\n",
+                 tail, atJump, atStop, leftAfterJump, leftAfterStop);
+    return atJump <= tail * 1.5 && atStop <= tail * 1.5 && leftAfterJump < 1.0e-6 && leftAfterStop < 1.0e-6;
+}
+
+// ── 2.1.2 review fixes ───────────────────────────────────────────────────────────────────────────────────────────────
+
+std::bitset<DrumEngine::laneCount> muteAllBut (DrumLane keep)
+{
+    std::bitset<DrumEngine::laneCount> m;
+    m.set();
+    m.reset ((size_t) keep);
+    return m;
+}
+
+int countOnsets (const std::vector<float>& y) { return (int) onsets (y).size(); }
+
+double maxAbs (const std::vector<float>& y, int from, int to)
+{
+    double m = 0.0;
+    for (int i = juce::jmax (0, from); i < juce::jmin ((int) y.size(), to); ++i)
+        m = juce::jmax (m, (double) std::abs (y[(size_t) i]));
+    return m;
+}
+
+double maxDiff (const std::vector<float>& a, const std::vector<float>& b, int from = 0, int to = INT_MAX)
+{
+    double m = 0.0;
+    for (int i = juce::jmax (0, from); i < std::min ({ (int) a.size(), (int) b.size(), to }); ++i)
+        m = juce::jmax (m, (double) std::abs (a[(size_t) i] - b[(size_t) i]));
+    return m;
+}
+
+// A bounce with cycle on and a tail: the host reports the cycle (0-4 ppq) but renders straight on past its end.
+// 2-bar pattern, so bar 2's step 16 (clap) is not the cycle's first step (kick): a wrong fold would show as a stray kick.
+bool bouncePastLoopEndPlaysStraight()
+{
+    bool ok = true;
+    for (auto bs : { 512, 1024, 1037, 4096 })
+    {
+        auto make = [] (DrumEngine& e)
+        {
+            setupEmpty (e, 2);
+            e.setStep (DrumLane::kick, 0, true, 1.0f);
+            e.setStep (DrumLane::clap, 16, true, 1.0f);
+            e.setStep (DrumLane::openHat, 15, true, 0.8f);   // swung, rings over the loop end
+            e.setLaneDecayMs (DrumLane::clap, 5.0f);
+            e.setSwing (0.6f);
+        };
+        HostSim straight; straight.looping = false;
+        HostSim off; off.loopEndPpq = 4.0; off.wraps = false; off.nonRealtime = true;
+        HostSim rt = off; rt.nonRealtime = false;
+        const auto sps = (60.0 / straight.bpm / 4.0) * straight.sr;
+        const auto total = (int) std::ceil (48.0 * sps);   // 3 bars: the cycle, then 2 bars of tail
+
+        DrumEngine a, b, c;
+        make (a); make (b); make (c);
+        std::vector<float> ys, yo, yr, yr2, ysClap, yrClap, ysKick, yrKick;
+        straight.run (a, bs, total, 0.0, ys);
+        const auto straightTriggers = (int) a.getTriggerCount();
+        off.run (b, bs, total, 0.0, yo);
+        const auto offTriggers = (int) b.getTriggerCount();
+        const auto offResidual = maxDiff (ys, yo);
+
+        // realtime host that reports a cycle but plays on (e.g. realtime bounce): one provisional fold, then straight
+        rt.run (c, bs, total, 0.0, yr);
+        const auto rtTriggers = (int) c.getTriggerCount();
+        const auto loopEnd = (int) std::ceil (16.0 * sps);
+        const auto nextBlock = ((loopEnd + bs - 1) / bs) * bs;   // where the host's next block starts
+        a.setMuteMask (muteAllBut (DrumLane::clap)); a.reset(); straight.run (a, bs, total, 0.0, ysClap);
+        c.setMuteMask (muteAllBut (DrumLane::clap)); c.reset(); rt.run (c, bs, total, 0.0, yrClap);
+        a.setMuteMask (muteAllBut (DrumLane::kick)); a.reset(); straight.run (a, bs, total, 0.0, ysKick);
+        c.setMuteMask (muteAllBut (DrumLane::kick)); c.reset(); rt.run (c, bs, total, 0.0, yrKick);
+        const auto clapS = onsets (ysClap), clapR = onsets (yrClap);
+        const auto clapLate = clapS.empty() || clapR.empty() ? 1.0e9 : (double) (clapR[0] - clapS[0]);
+        const auto strayAfter = maxDiff (ysKick, yrKick, nextBlock + 176 + 32, (int) std::floor (32.0 * sps));
+        // the engine has now learnt this host plays on: a second pass (transport restarted) is exactly straight
+        c.setMuteMask ({});
+        {
+            juce::AudioBuffer<float> stop (2, 64); juce::MidiBuffer m; juce::AudioPlayHead::PositionInfo p;
+            p.setIsPlaying (false); c.render (stop, m, &p, true);
+        }
+        HostSim rtRun2 = rt;
+        rtRun2.run (c, bs, total, 0.0, yr2);
+        const auto rt2Residual = maxDiff (ys, yr2);
+
+        std::printf ("  BOUNCE PAST LOOP END block=%d: offline residual %.6f, triggers %d/%d; realtime (cycle reported, host plays on): "
+                     "triggers %d (stray %d), step 16 late %+.0f samples, stray kick after next block+fade %.6f, 2nd pass residual %.6f\n",
+                     bs, offResidual, offTriggers, straightTriggers, rtTriggers, rtTriggers - straightTriggers, clapLate, strayAfter, rt2Residual);
+        ok = ok && offResidual < 1.0e-6 && offTriggers == straightTriggers
+                && rtTriggers <= straightTriggers + 1 && clapLate >= 0.0 && clapLate <= bs
+                && strayAfter < 1.0e-6 && rt2Residual < 1.0e-6;
+    }
+    return ok;
+}
+
+// A host that only wraps at block boundaries, a few samples before / after the loop end, at 4096-sample blocks and
+// 175 BPM (blocks longer than a step): counts as the cycle going round (no fade, tails ring, swung hat kept).
+bool blockBoundaryWrapIsNotARelocate()
+{
+    bool ok = true;
+    int cases = 0, failing = 0;
+    double weakestTail = 1.0e9;
+    for (auto offline : { false, true })
+    for (auto k : { -3900, -40, -8, -3, 3, 8, 40, 3900 })   // +-3900: more than a step (3780), less than a block
+    for (auto exact : { true, false })
+    {
+        HostSim host;
+        host.bpm = 175.0; host.loopStartPpq = 0.0; host.loopEndPpq = 4.0;
+        host.boundaryWrap = true; host.boundaryOffset = k; host.landExact = exact; host.nonRealtime = offline;
+        const auto sps = (60.0 / host.bpm / 4.0) * host.sr;   // 3780 samples
+        const auto loopLen = (int) std::llround (16.0 * sps);
+        const auto hostCycle = (exact || k < 0) ? loopLen + k : loopLen;
+        constexpr int cycles = 6;
+        const auto total = cycles * hostCycle + 600;
+
+        DrumEngine e;
+        setupEmpty (e, 1);
+        e.setStep (DrumLane::kick, 14, true, 1.0f);     // long (320 ms), still ringing at the wrap
+        e.setStep (DrumLane::clap, 0, true, 1.0f);      // the cycle's downbeat
+        e.setStep (DrumLane::openHat, 15, true, 0.8f);  // swung last step
+        e.setLaneDecayMs (DrumLane::clap, 5.0f);
+        e.setLaneDecayMs (DrumLane::openHat, 5.0f);
+        e.setSwing (0.9f);
+
+        std::vector<float> y, yCrash, yClap, yHat;
+        host.run (e, 4096, total, 0.0, y);
+        const auto triggers = (int) e.getTriggerCount();
+        e.setMuteMask (muteAllBut (DrumLane::kick)); e.reset(); host.run (e, 4096, total, 0.0, yCrash);
+        e.setMuteMask (muteAllBut (DrumLane::clap)); e.reset(); host.run (e, 4096, total, 0.0, yClap);
+        e.setMuteMask (muteAllBut (DrumLane::openHat)); e.reset(); host.run (e, 4096, total, 0.0, yHat);
+        e.setMuteMask ({});
+
+        // a fade would make the kick silent 176 samples after the wrap: compare its level just after vs just before
+        double tail = 1.0e9;
+        for (int c = 1; c < cycles; ++c)
+        {
+            const auto w = c * hostCycle;
+            const auto pre = maxAbs (yCrash, w - 400, w - 200);
+            tail = juce::jmin (tail, pre > 1.0e-7 ? maxAbs (yCrash, w + 200, w + 400) / pre : 0.0);
+        }
+        weakestTail = juce::jmin (weakestTail, tail);
+        const auto claps = countOnsets (yClap), hats = countOnsets (yHat);
+        const auto hatStart = (int) std::llround (15.0 * sps + std::round (0.9 * 0.45 * sps));
+        const auto hatsExpected = hatStart < loopLen + juce::jmin (0, k) ? cycles : 0;   // a host that wraps 3900 early never reaches it
+        const auto expected = (cycles + 1) + cycles + hatsExpected;
+        ++cases;
+        const bool caseOk = triggers == expected && claps == cycles + 1 && hats == hatsExpected && tail > 0.3;
+        if (! caseOk)
+        {
+            ++failing;
+            std::printf ("  BOUNDARY-WRAP %s k=%+d %s: triggers %d/%d claps %d/%d hats %d/%d kick after/before wrap %.3f\n",
+                         offline ? "offline" : "realtime", k, exact ? "lands on loop start" : "lands + overshoot",
+                         triggers, expected, claps, cycles + 1, hats, hatsExpected, tail);
+        }
+        ok = ok && caseOk;
+    }
+    std::printf ("  BLOCK-BOUNDARY WRAP (175 BPM, 4096 blocks, +-3/8/40/3900 samples): %d cases, %d failing; kick ringing over the wrap, level after / before >= %.3f\n",
+                 cases, failing, weakestTail);
+    return ok;
+}
+
+// A cycle of one step or less retriggers every pass.
+bool subStepCycleRetriggers()
+{
+    bool ok = true;
+    for (auto lenPpq : { 0.25, 0.125 })
+    for (auto split : { false, true })
+    for (auto offline : { false, true })
+    for (auto bs : { 128, 512, 1037, 4096 })
+    {
+        if (offline && ! split)
+            continue;   // offline hosts don't wrap mid-block (and the fold is off there)
+        HostSim host;
+        host.loopStartPpq = 1.0; host.loopEndPpq = 1.0 + lenPpq; host.splitAtLoopEnd = split; host.nonRealtime = offline;
+        const auto loopLen = lenPpq * host.sr * 60.0 / host.bpm;
+        const auto total = (int) (loopLen * 20.5);
+        DrumEngine e;
+        setupEmpty (e, 1);
+        e.setStep (DrumLane::kick, 4, true, 1.0f);
+        std::vector<float> y;
+        host.run (e, bs, total, host.loopStartPpq, y);
+        const auto kicks = (int) e.getTriggerCount();
+        if (kicks != 21)
+        {
+            std::printf ("  SUB-STEP CYCLE %.3f ppq %s %s block=%d: %d kicks, want 21\n", lenPpq, split ? "split" : "mid-block",
+                         offline ? "offline" : "realtime", bs, kicks);
+            ok = false;
+        }
+    }
+    std::printf ("  SUB-STEP CYCLE (1/16 and 1/32 cycles, blocks 128-4096): %s\n", ok ? "every pass retriggers" : "missing retriggers");
+    return ok;
+}
+
+// Loop start halfway into a step: that step (which started before the loop) never fires late at the loop start; the
+// next step fires on its boundary.
+bool offGridLoopStartDoesNotFireLate()
+{
+    bool ok = true;
+    int lateKicks = 0;
+    double worstHatErr = 0.0;
+    for (auto split : { false, true })
+    for (auto bs : { 512, 1037, 4096 })
+    {
+        HostSim host;
+        host.loopStartPpq = 1.125; host.loopEndPpq = 2.125;   // steps 4.5 .. 8.5
+        host.splitAtLoopEnd = split;
+        const auto sps = (60.0 / host.bpm / 4.0) * host.sr;
+        const auto loopLen = 4.0 * sps;
+        const auto total = (int) (loopLen * 10.0 - 100.0);
+        DrumEngine e;
+        setupEmpty (e, 1);
+        e.setStep (DrumLane::kick, 4, true, 1.0f);     // starts before the loop: would be 0.5 step late
+        e.setStep (DrumLane::openHat, 5, true, 1.0f);
+        e.setStep (DrumLane::clap, 8, true, 1.0f);
+        e.setLaneDecayMs (DrumLane::openHat, 5.0f);
+        e.setLaneDecayMs (DrumLane::clap, 5.0f);
+        e.setSwing (0.0f);
+        std::vector<float> y, yKick, yHat;
+        host.run (e, bs, total, host.loopStartPpq, y);
+        const auto triggers = (int) e.getTriggerCount();
+        e.setMuteMask (muteAllBut (DrumLane::kick)); e.reset(); host.run (e, bs, total, host.loopStartPpq, yKick);
+        e.setMuteMask (muteAllBut (DrumLane::openHat)); e.reset(); host.run (e, bs, total, host.loopStartPpq, yHat);
+        const auto kicks = countOnsets (yKick);
+        const auto hats = onsets (yHat);
+        lateKicks += kicks;
+        double hatErr = 0.0;
+        for (int c = 0; c < (int) hats.size(); ++c)
+            hatErr = juce::jmax (hatErr, std::abs ((double) hats[(size_t) c] - (c * loopLen + 0.5 * sps)));
+        worstHatErr = juce::jmax (worstHatErr, hatErr);
+        const bool caseOk = kicks == 0 && triggers == 20 && (int) hats.size() == 10 && hatErr <= 1.0;
+        if (! caseOk)
+            std::printf ("  OFF-GRID LOOP START %s block=%d: late kicks %d, triggers %d/20, hats %d/10, hat err %.1f\n",
+                         split ? "split" : "mid-block", bs, kicks, triggers, (int) hats.size(), hatErr);
+        ok = ok && caseOk;
+    }
+    std::printf ("  OFF-GRID LOOP START (cycle 4.5-8.5 steps): late mid-step hits %d; next-step hat worst err %.1f samples\n", lateKicks, worstHatErr);
+    return ok;
+}
+
+// A relocate in the middle of a block keeps (and fades) a hit that started earlier in the same block.
+bool midBlockRelocateKeepsEarlierHits()
+{
+   #ifdef AUTODRUMS_TEST_HOOKS
+    DrumEngine e;
+    setupEmpty (e, 1);
+    e.setStep (DrumLane::kick, 0, true, 1.0f);
+    juce::AudioBuffer<float> buffer (2, 2048);
+    juce::MidiBuffer midi;
+    juce::AudioPlayHead::PositionInfo p;
+    p.setBpm (128.0); p.setIsPlaying (true); p.setPpqPosition (0.0);
+    e.testJumpAtSample = 600;
+    e.render (buffer, midi, &p, true);
+    e.testJumpAtSample = -1;
+    std::vector<float> y (buffer.getReadPointer (0), buffer.getReadPointer (0) + 2048);
+    const auto before = maxAbs (y, 0, 600);
+    const auto after = maxAbs (y, 600 + 176 + 8, 2048);
+    std::printf ("  MID-BLOCK RELOCATE at sample 600: kick fired at 0 peaks %.4f before the jump, %.7f once faded\n", before, after);
+    return before > 0.01 && after < 1.0e-6;
+   #else
+    std::printf ("  MID-BLOCK RELOCATE: n/a in this build\n");
+    return true;
+   #endif
+}
+
+// Stop with the generator off: ringing hits still fade out.
+bool stopWithGeneratorOffFades()
+{
+    DrumEngine e;
+    setupEmpty (e, 1);
+    e.setStep (DrumLane::crash, 0, true, 1.0f);
+    juce::AudioBuffer<float> buffer (2, 1024);
+    juce::MidiBuffer midi;
+    juce::AudioPlayHead::PositionInfo p;
+    p.setBpm (128.0);
+    const auto spq = 44100.0 * 60.0 / 128.0;
+    std::vector<float> y;
+    for (int blk = 0; blk < 4; ++blk)
+    {
+        p.setIsPlaying (blk < 3);
+        p.setPpqPosition (blk * 1024.0 / spq);
+        e.render (buffer, midi, &p, blk < 2);   // generator switched off in block 2, transport stops in block 3
+        y.insert (y.end(), buffer.getReadPointer (0), buffer.getReadPointer (0) + 1024);
+    }
+    const auto ringing = maxAbs (y, 2048, 3072);
+    const auto afterStop = maxAbs (y, 3072 + 176 + 8, 4096);
+    std::printf ("  STOP WITH GENERATOR OFF: crash ringing %.4f, %.7f after stop + 4 ms\n", ringing, afterStop);
+    return ringing > 1.0e-3 && afterStop < 1.0e-6;
 }
 
 bool embeddedSampleRoundTripWorks()
@@ -604,7 +925,13 @@ int main()
 
     for (auto [fn, name] : { std::pair<bool (*)(), const char*> { cycleWrapIsSampleAccurate, "cycle wrap sample-accurate" },
                              { cycleMatchesStraightPlayback, "cycle matches straight playback" },
-                             { relocateFadesRingingVoices, "relocate / stop fades ringing voices" } })
+                             { relocateFadesRingingVoices, "relocate / stop fades ringing voices" },
+                             { bouncePastLoopEndPlaysStraight, "bounce past the loop end plays straight" },
+                             { blockBoundaryWrapIsNotARelocate, "block-boundary wrap (early / late) rings on" },
+                             { subStepCycleRetriggers, "cycle of a step or less retriggers" },
+                             { offGridLoopStartDoesNotFireLate, "off-grid loop start doesn't fire late" },
+                             { midBlockRelocateKeepsEarlierHits, "mid-block relocate keeps earlier hits" },
+                             { stopWithGeneratorOffFades, "stop with the generator off fades" } })
     {
         const auto ok = fn();
         juce::Logger::writeToLog (juce::String (ok ? "PASS " : "FAIL ") + name);

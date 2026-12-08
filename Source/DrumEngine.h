@@ -67,8 +67,14 @@ public:
         activeVoices.clear();
         freeRunSamples = 0.0;
         lastStep = -1;
-        lastAbsoluteStep = unsetStep;
+        forgetTransport();
+        hostPlaysThroughLoopEnd = false;
+        triggerCount.store (0, std::memory_order_relaxed);
     }
+
+    // Offline render (bounce / export): the host never wraps the cycle mid-block there, and a bounce with cycle on
+    // plus a tail renders straight on past the loop end, so the mid-block fold is off.
+    void setNonRealtime (bool offline) { nonRealtime = offline; }
 
     void setStyle (GrooveStyle newStyle) { style = newStyle; }
     void setSwing (float newSwing) { laneSwing.fill (juce::jlimit (0.0f, maxSwing, newSwing)); }
@@ -468,6 +474,9 @@ public:
         const auto oldLastStep = lastStep;
         const auto oldLastAbsoluteStep = lastAbsoluteStep;
         const auto oldFallbackBpm = fallbackBpm;
+        const auto oldTransport = transport;
+        const auto oldPlaysThrough = hostPlaysThroughLoopEnd;
+        const auto oldTriggerCount = triggerCount.load (std::memory_order_relaxed);
         auto oldVoices = activeVoices;
         auto restoreState = [&]
         {
@@ -475,6 +484,9 @@ public:
             freeRunSamples = oldFreeRunSamples;
             lastStep = oldLastStep;
             lastAbsoluteStep = oldLastAbsoluteStep;
+            transport = oldTransport;
+            hostPlaysThroughLoopEnd = oldPlaysThrough;
+            triggerCount.store (oldTriggerCount, std::memory_order_relaxed);   // the export's hits don't count
             fallbackBpm = oldFallbackBpm;
             activeVoices = oldVoices;
         };
@@ -562,7 +574,7 @@ public:
         const juce::AudioBuffer<float>& buf() const { static const juce::AudioBuffer<float> none; return data != nullptr ? *data : none; }
     };
 
-    uint64_t getTriggerCount() const { return triggerCount; }   // hits fired so far (offline tests count doubled / missing hits)
+    uint64_t getTriggerCount() const { return triggerCount.load (std::memory_order_relaxed); }   // hits fired since reset() (tests count doubled / missing hits)
 
     SampleSlot getSlot (DrumLane lane) const { return sampleSlots[(size_t) lane]; }   // shares the audio (for UNDO)
 
@@ -610,6 +622,8 @@ private:
         float pitchRatio = 1.0f;
         int fadeLeft = -1;   // >= 0: fading out (jump / stop), samples left
         int fadeLen = 0;
+        int fadeAtAge = 0;   // the fade starts at this age (the jump's sample, not the block start)
+        bool provisional = false;   // fired by the mid-block cycle fold; faded if the host turns out to play on
         std::shared_ptr<const juce::AudioBuffer<float>> data;
     };
 
@@ -635,7 +649,35 @@ private:
     static constexpr int unsetStep = std::numeric_limits<int>::min();
     int lastStep = -1;
     int lastAbsoluteStep = unsetStep;
-    uint64_t triggerCount = 0;
+    std::atomic<uint64_t> triggerCount { 0 };
+    bool nonRealtime = false;
+    bool hostPlaysThroughLoopEnd = false;   // seen: host reports a cycle but renders on past its end (no fold)
+    bool firingProvisional = false;   // hits fired now come from the mid-block fold (not yet confirmed by the host)
+    bool provisionalLive = false;
+   #ifdef AUTODRUMS_TEST_HOOKS
+public:
+    int testJumpAtSample = -1;   // tests: a relocate on this sample of the next blocks (mid-block jump)
+private:
+   #endif
+
+    // Where the last block left the playhead, to tell the next block's ppq apart: carrying on, the cycle going
+    // round, the host playing on past the loop end after we folded, or a relocate.
+    struct TransportTrack
+    {
+        bool valid = false;
+        double expectedPhase = 0.0;      // step phase the next block should start at (after any fold)
+        double expectedRawPhase = 0.0;   // same without the fold (= where a host that plays on will be)
+        bool folded = false;             // the last block's end was folded back to loop start
+        bool wrapAtBoundary = false;     // the fold falls exactly on the block boundary: wrap at the next sample 0
+        double lastBlockSteps = 0.0;
+    };
+    TransportTrack transport;
+
+    void forgetTransport()
+    {
+        lastAbsoluteStep = unsetStep;
+        transport = {};
+    }
     std::bitset<laneCount> soloMask;
     std::bitset<laneCount> muteMask;
     std::bitset<laneCount> lockedMask;
@@ -762,8 +804,21 @@ private:
                               const juce::AudioPlayHead::PositionInfo* position,
                               bool generatorEnabled)
     {
-        if (! generatorEnabled)
+        // Stop first, even with the generator off: ringing hits fade out instead of being cut.
+        if (position != nullptr && ! position->getIsPlaying())
+        {
+            fadeOutVoices (0);
+            lastStep = -1;
+            forgetTransport();
+            currentStep.store (-1);
             return;
+        }
+
+        if (! generatorEnabled)
+        {
+            forgetTransport();   // switched back on mid-play = a fresh start (waits for the next step boundary)
+            return;
+        }
 
         const auto bpm = position != nullptr && position->getBpm().hasValue() ? *position->getBpm() : fallbackBpm;
         const auto samplesPerStep = (60.0 / juce::jmax (1.0, bpm) / 4.0) * sr;
@@ -774,76 +829,197 @@ private:
         const auto loopStartStep = hostLoop ? loopPoints->ppqStart * 4.0 : 0.0;
         const auto loopEndStep = hostLoop ? loopPoints->ppqEnd * 4.0 : 0.0;
         const auto loopLengthSteps = loopEndStep - loopStartStep;
+        const auto blockSteps = (double) numSamples / samplesPerStep;
 
-        if (position != nullptr && ! position->getIsPlaying())
+        // After a start / relocate / wrap, the step under the playhead fires only if the playhead is within ~3 ms of
+        // its start (starting on a bar fires beat 1); further in, it would be a late hit, so wait for the next step.
+        const auto entryWindowSteps = juce::jmin (0.25, juce::jmax (2.0, 0.003 * sr) / samplesPerStep);
+        const auto loopStartOnGrid = hostLoop && std::abs (loopStartStep - std::round (loopStartStep)) <= entryWindowSteps;
+
+        auto enter = [&] (double phase, bool wrap, int lastBefore)
         {
-            fadeOutVoices();
+            const auto absoluteStep = (int) std::floor (phase);
+            auto fire = phase - (double) absoluteStep <= entryWindowSteps;
+            if (wrap)
+            {
+                // Played straight past the loop end before the host jumped back (wrap at a block boundary, not folded):
+                // the step on the loop end already gave this pass its downbeat, so don't flam it with the loop start's.
+                const bool loopEndStepPlayed = lastBefore != unsetStep && lastBefore >= (int) std::ceil (loopEndStep - 1.0e-9);
+                if (loopEndStepPlayed)
+                    fire = false;
+                // The host wrapped at a block boundary past the cycle's first step start (offline / unknown host) and
+                // that downbeat hasn't played: a late downbeat beats a missing one.
+                else if (! fire && loopStartOnGrid && absoluteStep == (int) std::round (loopStartStep))
+                    fire = true;
+            }
+            lastAbsoluteStep = fire ? absoluteStep - 1 : absoluteStep;
             lastStep = -1;
-            lastAbsoluteStep = unsetStep;
-            currentStep.store (-1);
-            return;
-        }
+        };
 
-        // Hosts (Logic) wrap the cycle in the middle of a block but report only the block start's ppq, so the
-        // block runs on past the loop end. Fold that part back to the loop start: the cycle's first step then fires
-        // on the exact sample of the wrap, and the next block (which starts at loop start + the overshoot) carries on
-        // from there with no jump. Only while the block starts inside the cycle: a playhead past the cycle plays on.
-        const auto blockStartStep = ppq.hasValue() ? *ppq * 4.0 : 0.0;
-        const bool foldAtLoopEnd = ppq.hasValue() && hostLoop && blockStartStep < loopEndStep;
-
-        for (int sample = 0; sample < numSamples; ++sample)
+        auto fireIfDue = [&] (double phase, int sample)
         {
-            double stepPhase = 0.0;
-
-            if (ppq.hasValue())
+            const auto absoluteStep = (int) std::floor (phase);
+            if (absoluteStep > lastAbsoluteStep)
             {
-                stepPhase = blockStartStep + ((double) sample / samplesPerStep);
-                if (foldAtLoopEnd && stepPhase >= loopEndStep)
-                    stepPhase = loopStartStep + std::fmod (stepPhase - loopEndStep, loopLengthSteps);
-            }
-            else
-                stepPhase = freeRunSamples / samplesPerStep;
-
-            const auto absoluteStep = (int) std::floor (stepPhase);
-            const auto step = positiveModulo (absoluteStep, patternBars * stepsPerBar);
-
-            if (ppq.hasValue()
-                && lastAbsoluteStep != unsetStep
-                && absoluteStep != lastAbsoluteStep
-                && absoluteStep != lastAbsoluteStep + 1)
-            {
-                // Back to the cycle start after its last step = the loop going round: ringing hits carry on into the
-                // new cycle like straight playback. Any other jump (relocate, scrub): fade out what's ringing.
-                const bool cycleWrap = hostLoop
-                                       && lastAbsoluteStep + 1 >= (int) std::ceil (loopEndStep - 1.0e-6)
-                                       && stepPhase >= loopStartStep - 0.5
-                                       && stepPhase < loopStartStep + 1.0;
-                if (! cycleWrap)
-                    fadeOutVoices();
-                lastStep = -1;
-                lastAbsoluteStep = absoluteStep - 1;
-            }
-
-            if (absoluteStep != lastAbsoluteStep)
-            {
+                const auto step = positiveModulo (absoluteStep, patternBars * stepsPerBar);
                 triggerStep (step, sample, samplesPerStep);
                 currentStep.store (step);
                 lastStep = step;
                 lastAbsoluteStep = absoluteStep;
             }
+        };
 
+        if (! ppq.hasValue())
+        {
+            transport = {};
+            for (int sample = 0; sample < numSamples; ++sample)
+            {
+                const auto phase = freeRunSamples / samplesPerStep;
+                if (lastAbsoluteStep == unsetStep)
+                    enter (phase, false, unsetStep);
+                fireIfDue (phase, sample);
+                freeRunSamples += 1.0;
+            }
+            return;
+        }
+
+        // ── Where does this block start, compared with where the last one left off?
+        const auto blockStart = *ppq * 4.0;
+        bool entry = false, entryIsWrap = false;
+        const auto lastBefore = lastAbsoluteStep;
+
+        if (! transport.valid || lastAbsoluteStep == unsetStep)
+        {
+            entry = true;   // play start
+        }
+        else
+        {
+            constexpr double carryOnTolerance = 0.25;   // ppq rounding, tempo changes, tiny nudges: carry on
+            const auto blockTolerance = juce::jmax (blockSteps, transport.lastBlockSteps) + 1.0;
+            const bool carriesOn = std::abs (blockStart - transport.expectedPhase) <= carryOnTolerance;
+            const bool playedOnPastLoopEnd = transport.folded && std::abs (blockStart - transport.expectedRawPhase) <= carryOnTolerance;
+            const bool landsAtLoopStart = hostLoop && blockStart >= loopStartStep - carryOnTolerance
+                                                    && blockStart < loopStartStep + blockTolerance;
+            const bool cameFromLoopEnd = hostLoop && std::abs (transport.expectedRawPhase - loopEndStep) <= blockTolerance;
+
+            if (playedOnPastLoopEnd && ! carriesOn)
+            {
+                // We folded at the loop end, but the host rendered on past it (a bounce with cycle on and a tail, or a
+                // host that reports the cycle without wrapping). The hits fired at the fold were wrong: fade them, carry
+                // on straight from the loop end (its step fires now if we're still in it), and stop folding for this
+                // host until it's seen to wrap.
+                fadeOutVoices (0, true);
+                hostPlaysThroughLoopEnd = true;
+                lastAbsoluteStep = (int) std::floor (loopEndStep - 1.0e-9);
+                lastStep = -1;
+            }
+            else if (carriesOn)
+            {
+                if (transport.wrapAtBoundary)   // our fold landed exactly on the block boundary: the cycle goes round now
+                {
+                    entry = true;
+                    entryIsWrap = true;
+                }
+            }
+            else if (transport.folded && landsAtLoopStart)
+            {
+                // We folded; the host wrapped too, just not to the exact same place (e.g. it jumped back at a block
+                // boundary a little after the loop end). Same wrap: resync, and steps already fired don't fire again.
+            }
+            else if (blockStart < transport.expectedRawPhase && cameFromLoopEnd && landsAtLoopStart)
+            {
+                // The cycle went round at a block boundary (a little before or after the exact loop end): ringing hits
+                // and swung hits still to come carry on, like straight playback.
+                entry = true;
+                entryIsWrap = true;
+                hostPlaysThroughLoopEnd = false;   // this host does wrap
+            }
+            else
+            {
+                fadeOutVoices (0);   // relocate / scrub: what's ringing fades; hits not started yet are dropped
+                entry = true;
+            }
+        }
+
+        if (provisionalLive)
+        {
+            for (auto& v : activeVoices)
+                v.provisional = false;   // the fold was right (or its hits were faded above)
+            provisionalLive = false;
+        }
+
+        if (entry)
+            enter (blockStart, entryIsWrap, lastBefore);
+
+        // Hosts (Logic) wrap the cycle in the middle of a block but report only the block start's ppq, so the block
+        // runs on past the loop end. Fold that part back to the loop start: the cycle's first step fires on the exact
+        // sample of the wrap and the next block (loop start + the overshoot) carries on with no jump. Realtime only,
+        // and only while the block starts inside the cycle; if the host turns out to play on, see above.
+        const bool canFold = hostLoop && ! nonRealtime && ! hostPlaysThroughLoopEnd && blockStart < loopEndStep;
+        auto foldIndexAt = [&] (double raw)
+        {
+            return canFold && raw >= loopEndStep ? (int) std::floor ((raw - loopEndStep) / loopLengthSteps) + 1 : 0;
+        };
+        int foldIndex = 0;
+
+        for (int sample = 0; sample < numSamples; ++sample)
+        {
+            const auto raw = blockStart + (double) sample / samplesPerStep;
+            auto phase = raw;
+            if (const auto f = foldIndexAt (raw); f != foldIndex)
+            {
+                // the cycle goes round on this sample: its first step fires again even when the cycle is a step or
+                // shorter (same step number as the last hit)
+                foldIndex = f;
+                firingProvisional = true;
+                phase = loopStartStep + std::fmod (raw - loopEndStep, loopLengthSteps);
+                enter (phase, true, lastAbsoluteStep);
+            }
+            else if (foldIndex > 0)
+            {
+                phase = loopStartStep + std::fmod (raw - loopEndStep, loopLengthSteps);
+            }
+
+           #ifdef AUTODRUMS_TEST_HOOKS
+            if (sample == testJumpAtSample)
+            {
+                fadeOutVoices (sample);
+                enter (phase, false, lastAbsoluteStep);
+            }
+           #endif
+
+            fireIfDue (phase, sample);
             freeRunSamples += 1.0;
         }
+        if (firingProvisional)
+            provisionalLive = true;
+        firingProvisional = false;
+
+        const auto rawEnd = blockStart + blockSteps;
+        const auto endFold = foldIndexAt (rawEnd);
+        transport.valid = true;
+        transport.expectedRawPhase = rawEnd;
+        transport.expectedPhase = endFold > 0 ? loopStartStep + std::fmod (rawEnd - loopEndStep, loopLengthSteps) : rawEnd;
+        transport.folded = endFold > 0;
+        transport.wrapAtBoundary = endFold != foldIndex;
+        transport.lastBlockSteps = blockSteps;
     }
 
-    // Jump or stop: ringing voices fade out over ~4 ms instead of being cut (a hard cut clicks); hits that haven't
-    // started yet (swung, scheduled past this block) belong to the old position and are dropped.
-    void fadeOutVoices()
+    // Jump or stop at `atSample` of this block: ringing voices fade out over ~4 ms from that sample instead of being
+    // cut (a hard cut clicks); hits that haven't started by then (swung, or scheduled past it) belong to the old
+    // position and are dropped. Hits that started earlier in this block are kept and fade from the jump.
+    void fadeOutVoices (int atSample, bool onlyProvisional = false)
     {
         const auto fadeSamples = juce::jmax (16, (int) std::round (sr * 0.004));
         for (auto it = activeVoices.begin(); it != activeVoices.end();)
         {
-            if (it->age <= it->offset)
+            if (onlyProvisional && ! it->provisional)
+            {
+                ++it;
+                continue;
+            }
+            const auto startInBlock = it->offset - it->age;   // age = samples rendered so far, before this block
+            if (startInBlock >= atSample)
             {
                 it = activeVoices.erase (it);
                 continue;
@@ -852,6 +1028,7 @@ private:
             {
                 it->fadeLen = fadeSamples;
                 it->fadeLeft = fadeSamples;
+                it->fadeAtAge = it->age + atSample;
             }
             ++it;
         }
@@ -903,11 +1080,12 @@ private:
 
     void trigger (DrumLane lane, int offset, float velocity)
     {
-        ++triggerCount;
+        triggerCount.fetch_add (1, std::memory_order_relaxed);
         Voice voice;
         voice.lane = lane;
         voice.offset = offset;
         voice.velocity = velocity;
+        voice.provisional = firingProvisional;
         voice.pitchRatio = std::pow (2.0f, lanePitch[(size_t) lane] / 12.0f);
 
         const auto& slot = sampleSlots[(size_t) lane];
@@ -947,7 +1125,7 @@ private:
                 auto s = (voice.sample ? sampleValue (voice)
                                        : synthValue (voice.lane, local, voice.length))
                          * ampEnvelope (voice.lane, local, voice.length);
-                if (voice.fadeLeft > 0)
+                if (voice.fadeLeft > 0 && voice.age >= voice.fadeAtAge)
                     s *= (float) voice.fadeLeft-- / (float) voice.fadeLen;
                 for (int ch = 0; ch < channels; ++ch)
                     output.addSample (ch, i, s * voice.velocity);
