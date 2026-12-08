@@ -96,6 +96,12 @@ public:
     int contentWidth() const { return nameW + (int) std::ceil (cellW * bars * DrumEngine::stepsPerBar) + 4; }
     int scrollX = 0;                       // grid scroll (the names stay put)
     int playStep = -1;
+    // MIDI IN: the playhead column follows the host, and only the hits coming in light up (on their own step, even
+    // where the pattern has no hit), not the pattern's cells under the playhead
+    bool midiIn = false;
+    std::array<int, DrumEngine::laneCount> liveStep {};
+    std::array<juce::uint32, DrumEngine::laneCount> liveUntil {};
+    bool liveLit (int lane, int step) const { return midiIn && liveStep[(size_t) lane] == step && juce::Time::getMillisecondCounter() < liveUntil[(size_t) lane]; }
 
 private:
     juce::Rectangle<float> cellRect (int row, int step) const;
@@ -113,7 +119,8 @@ private:
     juce::uint32 flashUntil = 0;
 };
 
-// A key you can click (saves to the Desktop) or drag straight into the DAW.
+// A key you can click or drag straight into the DAW. A drag starts once the mouse moves past JUCE's drag threshold,
+// and a press that moved that far is never a click (2.2.0: so dragging MIDI out never toggles MIDI IN).
 class DragKey : public juce::TextButton
 {
 public:
@@ -121,7 +128,7 @@ public:
     std::function<juce::StringArray()> makeFiles;
     std::function<bool()> allowed;
     void mouseDrag (const juce::MouseEvent& e) override;
-    void mouseUp (const juce::MouseEvent& e) override { juce::TextButton::mouseUp (e); dragged = false; }
+    void mouseUp (const juce::MouseEvent& e) override;
 private:
     bool dragged = false;
 };
@@ -162,6 +169,8 @@ public:
     void setFinderHidden (bool hidden);
     int gridWidth() const;   // an extra lane: cleared and hidden (UNDO brings the hits back)
     LaneGrid& laneGrid() { return grid; }
+    DragKey& midiKeyForTests() { return midiKey; }
+    void syncMidiInKey();   // the MIDI key: lit + "MIDI IN" while MIDI IN is on
     juce::String styleScreenName() const { return styleScreen.name; }
     std::vector<juce::Button*> toolbar() { return { &mutateButton, &undoButton, &redoButton, &historyButton, &clearButton, &fillsButton, &soundsButton, &addLaneButton, &viewButton }; }
 
@@ -207,6 +216,7 @@ private:
     float bgScale = 0.0f;   // the pixel scale the background was drawn at (0 = not known yet: 2x)
     juce::Rectangle<int> waveArea, infoArea;
     int seenLicenceVersion = -1;
+    std::array<uint32_t, DrumEngine::laneCount> seenLiveHits {};
     juce::String lastInfo;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoDrumsAudioProcessorEditor)

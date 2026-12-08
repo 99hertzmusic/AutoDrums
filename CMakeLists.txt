@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Build universal macOS binaries")
 
-project(AutoDrums VERSION 2.1.2 LANGUAGES C CXX)
+project(AutoDrums VERSION 2.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -138,6 +138,19 @@ if(AUTODRUMS_BUILD_TEST)
         target_compile_options(AutoDrumsTest PRIVATE -Wno-implicit-int-conversion-on-negation -Wno-switch-enum)
     endif()
     target_link_libraries(AutoDrumsTest PRIVATE AutoDrumsAssets ${AUTODRUMS_RULES_LIB} juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography juce::juce_recommended_config_flags)
+
+    # 2.2.0 MIDI IN: exported MIDI fed back = the sequencer, block sizes, modes, state, the MIDI key, a UI picture
+    juce_add_console_app(AutoDrumsMidiInTest PRODUCT_NAME "AutoDrumsMidiInTest")
+    juce_generate_juce_header(AutoDrumsMidiInTest)
+    target_sources(AutoDrumsMidiInTest PRIVATE Test/MidiInTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/FinderPanel.cpp ${AUTODRUMS_CORE_SOURCES})
+    target_compile_definitions(AutoDrumsMidiInTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
+        ${AUTODRUMS_RULES_DEF} AUTODRUMS_TEST=1 JucePlugin_VersionString="${PROJECT_VERSION}" JucePlugin_Name="AutoDrums" JUCE_MODAL_LOOPS_PERMITTED=1
+        JucePlugin_Build_Standalone=0)
+    target_include_directories(AutoDrumsMidiInTest PRIVATE Source)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(AutoDrumsMidiInTest PRIVATE -Wno-implicit-int-conversion-on-negation -Wno-switch-enum)
+    endif()
+    target_link_libraries(AutoDrumsMidiInTest PRIVATE AutoDrumsAssets ${AUTODRUMS_RULES_LIB} juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography juce::juce_recommended_config_flags)
 endif()
 
 juce_add_console_app(AutoDrumsStressTest

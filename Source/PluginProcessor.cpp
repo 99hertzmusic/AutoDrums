@@ -190,7 +190,8 @@ void AutoDrumsAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     engine.setLockedMask (locked);
 
     engine.setFallbackBpm (lastKnownBpm.load());
-    engine.setNonRealtime (isNonRealtime());   // offline bounce: no mid-block cycle fold (renders straight past the loop end)
+    engine.setNonRealtime (isNonRealtime());
+    engine.setMidiInMode (midiInMode.load());   // offline bounce: no mid-block cycle fold (renders straight past the loop end)
     engine.render (buffer, midi, position.hasValue() ? &*position : nullptr, enabled);
 
     buffer.applyGain (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()));
@@ -1114,6 +1115,7 @@ void AutoDrumsAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         xml->setAttribute ("hiddenLanes", hid);
     }
     xml->setAttribute ("finderHidden", finderHidden);
+    xml->setAttribute ("midiIn", midiInMode.load());
     xml->setAttribute ("patternName", patternName);
 
     xml->setAttribute ("soloMask", soloBits);
@@ -1200,6 +1202,7 @@ void AutoDrumsAudioProcessor::setStateInformation (const void* data, int sizeInB
 
         keepMask.reset();
         finderHidden = xml->getBoolAttribute ("finderHidden", false);
+        midiInMode.store (xml->getBoolAttribute ("midiIn", false));
         patternName = xml->getStringAttribute ("patternName");
         const auto keepBits = xml->getStringAttribute ("keepMask");
         for (int lane = 0; lane < DrumEngine::laneCount && lane < keepBits.length(); ++lane)

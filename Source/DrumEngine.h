@@ -50,6 +50,7 @@ public:
         laneSwing.fill (0.18f);
         laneDecayMs.fill (100.0f);
         laneReleaseMs.fill (12.0f);
+        for (int l = 0; l < laneCount; ++l) { liveHitStep[(size_t) l].store (-1); liveHitCount[(size_t) l].store (0); }
     }
 
     void prepare (double sampleRate, int maxBlockSize)
@@ -69,6 +70,7 @@ public:
         lastStep = -1;
         forgetTransport();
         hostPlaysThroughLoopEnd = false;
+        livePlaying = false;
         triggerCount.store (0, std::memory_order_relaxed);
     }
 
@@ -124,6 +126,32 @@ public:
     void clearLaneSteps (DrumLane lane) { clearLane (lane); }
     int getPatternBars() const { return patternBars; }
     void setMidiTrackName (const juce::String& n) { midiTrackName = n; }
+
+    // 2.2.0 MIDI IN: on = the internal pattern stops and the notes coming in on the track play the kit instead
+    // (same note map as the MIDI export, so a dragged-out pattern plays back the same). Off = the pattern, as before.
+    void setMidiInMode (bool on) { midiIn = on; }
+    bool getMidiInMode() const { return midiIn; }
+    // The lane a note plays: first the exact note the MIDI export writes for each lane (so exported MIDI is 1:1),
+    // then the usual GM drum aliases (35 kick, 40 snare, 44 pedal hat, 57 crash 2, 69 cabasa, toms). Else -1 = ignored.
+    static int laneForLiveNote (int note)
+    {
+        for (int l = 0; l < laneCount; ++l)
+            if (midiNoteForLane ((DrumLane) l) == note)
+                return l;
+        switch (note)
+        {
+            case 35: return (int) DrumLane::kick;
+            case 40: return (int) DrumLane::snare;
+            case 44: return (int) DrumLane::closedHat;
+            case 57: return (int) DrumLane::crash;
+            case 69: return (int) DrumLane::shaker;
+            case 41: case 43: case 47: case 48: case 50: return (int) DrumLane::tom;
+            default: return -1;
+        }
+    }
+    // For the grid: the step each lane's last incoming hit landed on, and a count that goes up on every hit.
+    int getLiveHitStep (int lane) const { return liveHitStep[(size_t) lane].load (std::memory_order_relaxed); }
+    uint32_t getLiveHitCount (int lane) const { return liveHitCount[(size_t) lane].load (std::memory_order_relaxed); }
     void setExportGainDb (float db) { exportGainDb = db; }
 
     void setDefaultPattern()
@@ -550,14 +578,16 @@ public:
                  const juce::AudioPlayHead::PositionInfo* position,
                  bool generatorEnabled)
     {
-        juce::ignoreUnused (midi);
-
         buffer.clear();
         const auto numSamples = buffer.getNumSamples();
         if (sr <= 0.0 || numSamples <= 0)
             return;
 
-        schedulePatternHits (numSamples, position, generatorEnabled);
+        if (midiIn)
+            scheduleMidiHits (midi, numSamples, position, generatorEnabled);
+        else
+            schedulePatternHits (numSamples, position, generatorEnabled);
+        livePlaying = midiIn && position != nullptr && position->getIsPlaying();
         renderVoices (buffer);
     }
 
@@ -684,6 +714,56 @@ private:
     std::atomic<int> currentStep { -1 };
     juce::String midiTrackName { "AutoDrums" };
     float exportGainDb = 0.0f;
+    bool midiIn = false;
+    bool livePlaying = false;   // MIDI IN: the host was playing last block (a stop fades what's ringing, once)
+    std::array<std::atomic<int>, laneCount> liveHitStep;
+    std::array<std::atomic<uint32_t>, laneCount> liveHitCount;
+
+    // MIDI IN: every note-on fires its lane on the note's own sample in the block (sample-accurate), at the note's
+    // velocity x the lane's level; mute / solo / the free version's locked lanes apply like the pattern. The swing
+    // is already in the notes' timing. Note-offs are ignored (one-shots, no choke). Notes played while the host is
+    // stopped still sound (play the kit from a keyboard); stopping the host fades what's ringing, like the pattern.
+    void scheduleMidiHits (const juce::MidiBuffer& midi, int numSamples,
+                           const juce::AudioPlayHead::PositionInfo* position, bool generatorEnabled)
+    {
+        // the pattern starts fresh (on the next step boundary) when MIDI IN goes off again
+        forgetTransport();
+        lastStep = -1;
+
+        const bool playing = position != nullptr && position->getIsPlaying();
+        if (livePlaying && ! playing)
+            fadeOutVoices (0);
+
+        const auto bpm = position != nullptr && position->getBpm().hasValue() ? *position->getBpm() : fallbackBpm;
+        const auto samplesPerStep = (60.0 / juce::jmax (1.0, bpm) / 4.0) * sr;
+        const auto ppq = playing ? position->getPpqPosition() : std::optional<double>();
+        const auto lengthSteps = patternBars * stepsPerBar;
+        // the grid's playhead follows the host, the lit cells show the hits
+        currentStep.store (ppq.hasValue() ? positiveModulo ((int) std::floor (*ppq * 4.0 + 1.0e-9), lengthSteps) : -1);
+
+        if (! generatorEnabled)
+            return;
+
+        for (const auto meta : midi)
+        {
+            const auto msg = meta.getMessage();
+            if (! msg.isNoteOn())
+                continue;
+            const auto lane = laneForLiveNote (msg.getNoteNumber());
+            if (lane < 0 || ! shouldRenderLane (lane))
+                continue;
+
+            const auto offset = juce::jlimit (0, numSamples - 1, meta.samplePosition);
+            const auto laneGain = juce::Decibels::decibelsToGain (laneLevelDb[(size_t) lane]);
+            trigger ((DrumLane) lane, offset, msg.getFloatVelocity() * laneGain);
+
+            // the step it lands on (a swung or slightly early hit still shows on its own step)
+            const auto step = ppq.hasValue() ? positiveModulo ((int) std::floor (*ppq * 4.0 + (double) offset / samplesPerStep + 0.25), lengthSteps)
+                                             : currentStep.load();
+            liveHitStep[(size_t) lane].store (step, std::memory_order_relaxed);
+            liveHitCount[(size_t) lane].fetch_add (1, std::memory_order_relaxed);
+        }
+    }
 
     void clearPattern()
     {
@@ -858,7 +938,9 @@ private:
 
         auto fireIfDue = [&] (double phase, int sample)
         {
-            const auto absoluteStep = (int) std::floor (phase);
+            // (2.2.0: + 1e-9 of a step: a step that starts exactly on this sample fires on it, not one sample late
+            // when the block's ppq + sample / samplesPerStep rounds to x.999999)
+            const auto absoluteStep = (int) std::floor (phase + 1.0e-9);
             if (absoluteStep > lastAbsoluteStep)
             {
                 const auto step = positiveModulo (absoluteStep, patternBars * stepsPerBar);

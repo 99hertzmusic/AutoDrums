@@ -263,10 +263,18 @@ void LaneGrid::paint (juce::Graphics& g)
                 const bool beat = (s / 4) % 2 == 0;
                 g.setColour (s == playStep ? juce::Colour (0xff3b3d42) : (beat ? Pal::cellBeat : Pal::cell));
                 g.fillRoundedRectangle (c, 3.0f);
-                if (st.active)
+                if (liveLit ((int) lane, s) && ! locked)
+                {   // MIDI IN: a hit coming in lights its cell (pattern hit there or not)
+                    const auto col = LaneCol::forLane ((int) lane);
+                    g.setColour (col.withAlpha (0.35f));
+                    g.fillRoundedRectangle (c.expanded (2.0f), 4.0f);
+                    g.setColour (col.brighter (0.6f));
+                    g.fillRoundedRectangle (c.reduced (1.0f), 2.5f);
+                }
+                else if (st.active)
                 {
                     const auto col = locked ? Pal::silkLo : LaneCol::forLane ((int) lane);
-                    if (s == playStep && ! locked)
+                    if (s == playStep && ! locked && ! midiIn)
                     {   // the hit playing right now lights up
                         g.setColour (col.withAlpha (0.35f));
                         g.fillRoundedRectangle (c.expanded (2.0f), 4.0f);
@@ -533,11 +541,23 @@ void LaneGrid::itemDropped (const SourceDetails& d)
 void DragKey::mouseDrag (const juce::MouseEvent& e)
 {
     juce::TextButton::mouseDrag (e);
-    if (dragged || e.getDistanceFromDragStart() < 7 || makeFiles == nullptr) return;
+    if (dragged || ! e.mouseWasDraggedSinceMouseDown() || makeFiles == nullptr) return;
     if (allowed && ! allowed()) return;
     dragged = true;
     const auto files = makeFiles();
     if (! files.isEmpty()) juce::DragAndDropContainer::performExternalDragDropOfFiles (files, false, this);
+}
+
+void DragKey::mouseUp (const juce::MouseEvent& e)
+{
+    const bool wasDrag = dragged || e.mouseWasDraggedSinceMouseDown();
+    dragged = false;
+    if (wasDrag)
+    {   // a drag (or a press that moved past the threshold) is never a click
+        setState (juce::Button::buttonNormal);
+        return;
+    }
+    juce::TextButton::mouseUp (e);
 }
 
 // ── Editor ───────────────────────────────────────────────────────────────────
@@ -720,7 +740,7 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     lengthKnob.onValueChange = [this] { proc.setLaneDecay (selectedLane, (float) lengthKnob.getValue()); proc.setLaneRelease (selectedLane, 12.0f); repaint (waveArea); };
 
     auto desktop = [this] (const juce::String& what, const juce::String& ext) { return stampFile (what, ext); };
-    midiKey.setTooltip ("Drag the pattern into your DAW as MIDI (click: save to the Desktop)");
+    midiKey.setTooltip ("Click: MIDI IN (lit = AutoDrums plays the MIDI notes on its track instead of the pattern). Drag: the pattern into your DAW as MIDI");
     midiKey.makeFiles = [this, desktop] { auto f = desktop ("Pattern", ".mid"); return proc.exportMidiPattern (f) ? juce::StringArray { f.getFullPathName() } : juce::StringArray(); };
     audioKey.setTooltip ("Drag the beat into your DAW as a WAV loop (click: save to the Desktop)");
     audioKey.makeFiles = [this, desktop] { auto f = desktop ("Loop", ".wav"); return proc.exportAudioLoop (f) ? juce::StringArray { f.getFullPathName() } : juce::StringArray(); };
@@ -740,7 +760,12 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
         return proc.exportKit (dir);
     };
     kitKey.allowed = [this] { if (ad::gate::kitDrag (proc.unlocked.load())) return true; openPro ("KIT DRAG-OUT IS AN UPGRADE FEATURE"); return false; };
-    midiKey.onClick = [this] { midiKey.makeFiles(); };
+    midiKey.onClick = [this]
+    {
+        proc.setMidiInMode (! proc.getMidiInMode());
+        syncMidiInKey();
+        grid.flash (proc.getMidiInMode() ? "MIDI IN: PLAYING THE MIDI ON THIS TRACK" : "MIDI IN OFF: PLAYING THE PATTERN");
+    };
     audioKey.onClick = [this] { if (audioKey.allowed()) audioKey.makeFiles(); };
     stemsKey.onClick = [this]
     {
@@ -754,6 +779,8 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
                           .getChildFile ("AutoDrums Kit " + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S")));
     };
     for (auto* k : { &midiKey, &audioKey, &stemsKey, &kitKey }) addAndMakeVisible (k);
+    for (int l = 0; l < DrumEngine::laneCount; ++l) seenLiveHits[(size_t) l] = proc.liveHitCount (l);
+    syncMidiInKey();
 
     addAndMakeVisible (grid);
     addAndMakeVisible (gridScroll);
@@ -983,8 +1010,43 @@ void AutoDrumsAudioProcessorEditor::updateLocks()
     for (int i = 0; i < 4; ++i) barButtons[(size_t) i].setToggleState (i == bars, juce::dontSendNotification);
 }
 
+void AutoDrumsAudioProcessorEditor::syncMidiInKey()
+{
+    const bool on = proc.getMidiInMode();
+    midiKey.setToggleState (on, juce::dontSendNotification);
+    midiKey.setButtonText (on ? "MIDI IN" : "MIDI");
+    if (grid.midiIn != on)
+    {
+        grid.midiIn = on;
+        grid.repaint();
+    }
+}
+
 void AutoDrumsAudioProcessorEditor::timerCallback()
 {
+    syncMidiInKey();   // (the mode also comes back with a loaded song)
+    if (grid.midiIn)
+    {   // the hits coming in: each lane's cell lights for ~150 ms on the step it landed on
+        const auto now = juce::Time::getMillisecondCounter();
+        bool any = false;
+        for (int l = 0; l < DrumEngine::laneCount; ++l)
+        {
+            const auto c = proc.liveHitCount (l);
+            if (c != seenLiveHits[(size_t) l])
+            {
+                seenLiveHits[(size_t) l] = c;
+                grid.liveStep[(size_t) l] = proc.liveHitStep (l);
+                grid.liveUntil[(size_t) l] = now + 150;
+                any = true;
+            }
+            else if (grid.liveUntil[(size_t) l] != 0 && now >= grid.liveUntil[(size_t) l])
+            {
+                grid.liveUntil[(size_t) l] = 0;
+                any = true;
+            }
+        }
+        if (any) grid.repaint();
+    }
     if (const int t = (int) ((juce::Time::getMillisecondCounter() / 7000u) % (juce::uint32) numFootTips); t != footTip)
     {
         footTip = t;
