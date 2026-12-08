@@ -183,10 +183,12 @@ public:
 
     std::atomic<bool> hostPlaying { false };
     // 2.2.0 MIDI IN (click the MIDI key): plays the notes on the track with the kit instead of the pattern. Off by
-    // default (sessions from before 2.2 play the pattern as they did); saved with the song.
+    // default (sessions from before 2.2 play the pattern as they did); saved with the song. Upgrade only: without a
+    // licence / trial the switch is kept (it comes back with the licence) but the pattern plays and MIDI is ignored.
     std::atomic<bool> midiInMode { false };
     void setMidiInMode (bool on) { midiInMode.store (on); }
     bool getMidiInMode() const { return midiInMode.load(); }
+    bool midiInActive() const { return midiInMode.load() && ad::gate::midiIn (unlocked.load()); }
     int liveHitStep (int lane) const { return engine.getLiveHitStep (lane); }
     uint32_t liveHitCount (int lane) const { return engine.getLiveHitCount (lane); }
     int currentStep() const { return engine.getCurrentStep(); }

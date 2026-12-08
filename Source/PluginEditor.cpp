@@ -762,6 +762,7 @@ AutoDrumsAudioProcessorEditor::AutoDrumsAudioProcessorEditor (AutoDrumsAudioProc
     kitKey.allowed = [this] { if (ad::gate::kitDrag (proc.unlocked.load())) return true; openPro ("KIT DRAG-OUT IS AN UPGRADE FEATURE"); return false; };
     midiKey.onClick = [this]
     {
+        if (! ad::gate::midiIn (proc.unlocked.load())) { openPro ("MIDI IN IS AN UPGRADE FEATURE"); return; }   // (dragging MIDI out stays free)
         proc.setMidiInMode (! proc.getMidiInMode());
         syncMidiInKey();
         grid.flash (proc.getMidiInMode() ? "MIDI IN: PLAYING THE MIDI ON THIS TRACK" : "MIDI IN OFF: PLAYING THE PATTERN");
@@ -967,6 +968,7 @@ void AutoDrumsAudioProcessorEditor::updateLocks()
     const bool u = proc.unlocked.load();
     auto lock = [] (juce::Button& b, bool l) { if ((bool) b.getProperties().getWithDefault ("locked", false) != l) { b.getProperties().set ("locked", l); b.repaint(); } };
     lock (kitKey, ! ad::gate::kitDrag (u));
+    lock (midiKey, ! ad::gate::midiIn (u));   // the padlock is for MIDI IN (click); the drag-out still works
     lock (audioKey, ! ad::gate::loopDrag (u));
     const auto& li = proc.licenceInfo;
     const auto t = li.buttonText();
@@ -1012,7 +1014,7 @@ void AutoDrumsAudioProcessorEditor::updateLocks()
 
 void AutoDrumsAudioProcessorEditor::syncMidiInKey()
 {
-    const bool on = proc.getMidiInMode();
+    const bool on = proc.midiInActive();
     midiKey.setToggleState (on, juce::dontSendNotification);
     midiKey.setButtonText (on ? "MIDI IN" : "MIDI");
     if (grid.midiIn != on)
@@ -1293,7 +1295,7 @@ void AutoDrumsAudioProcessorEditor::paint (juce::Graphics& g)
     g.setFont (Fonts::silkMed (12.0f, 0.06f));
     g.setColour (Pal::silkLo);
     const juce::String foot = u ? juce::String::fromUTF8 (footTips[juce::jlimit (0, numFootTips - 1, footTip)])
-                                : "Free: 4 styles, RANDOM / MUTATE / HISTORY, every 1.0 lane and your own samples. The upgrade adds DRUM FINDER, 6 more styles, all presets, RIM / SHAKER / TOM and KIT drag-out.";
+                                : "Free: 4 styles, RANDOM / MUTATE / HISTORY, every 1.0 lane and your own samples. The upgrade adds DRUM FINDER, 6 more styles, all presets, RIM / SHAKER / TOM, KIT drag-out and MIDI IN.";
     g.drawFittedText (foot, juce::Rectangle<int> (padX, H - 40, W - 2 * padX, 18), juce::Justification::centred, 1, 0.8f);
 }
 

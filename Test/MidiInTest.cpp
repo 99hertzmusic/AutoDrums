@@ -77,14 +77,17 @@ float residualDb (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<flo
     return juce::Decibels::gainToDecibels (diff / juce::jmax (1.0e-9f, peak (a)));
 }
 
-void setUnlocked (AutoDrumsAudioProcessor& p)
+void setLicence (AutoDrumsAudioProcessor& p, hz::LicenceInfo::Kind kind)
 {
     hz::LicenceInfo li;
-    li.kind = hz::LicenceInfo::pro;
-    li.email = "you@example.com";
+    li.kind = kind;
+    li.email = kind == hz::LicenceInfo::none ? "" : "you@example.com";
     li.product = "autodrums";
+    if (kind == hz::LicenceInfo::trial || kind == hz::LicenceInfo::trialExpired)
+        li.expires = (juce::Time::getCurrentTime() + juce::RelativeTime::days (kind == hz::LicenceInfo::trial ? 5 : -2)).toMilliseconds() / 1000;   // (unix seconds)
     p.setLicenceInfo (li);
 }
+void setUnlocked (AutoDrumsAudioProcessor& p) { setLicence (p, hz::LicenceInfo::pro); }
 
 void prepare (AutoDrumsAudioProcessor& p, Head& head)
 {
@@ -371,6 +374,94 @@ void ui (const juce::File& outDir)
     ed = nullptr;
     p.setPlayHead (nullptr);
 }
+
+void licences (const juce::File& outDir)
+{
+    std::printf ("\n== MIDI IN is an upgrade feature ==\n");
+    const juce::int64 bar = 16 * 6000;
+    const std::vector<Note> kicks { { 100, 36, 127 }, { 24100, 36, 127 } };
+    struct L { hz::LicenceInfo::Kind kind; const char* name; bool works; };
+    for (auto l : { L { hz::LicenceInfo::none, "free", false }, L { hz::LicenceInfo::trialExpired, "trial expired", false },
+                    L { hz::LicenceInfo::trial, "7-day trial", true }, L { hz::LicenceInfo::pro, "Pro", true } })
+    {
+        Head head;
+        AutoDrumsAudioProcessor p;
+        prepare (p, head);
+        setLicence (p, l.kind);
+        // the pattern with no MIDI, for comparison
+        head.pos = 0;
+        const auto plain = run (p, head, bar * 2, 512);
+        // a session saved with MIDI IN on (or the switch flipped by the host): only Pro / trial follow the MIDI
+        p.setMidiInMode (true);
+        p.prepareToPlay (sr, 1024);
+        head.pos = 0;
+        const auto withMidi = run (p, head, bar * 2, 512, { { 100, 49, 127 }, { 30000, 49, 127 } });
+        if (l.works)
+            check (p.midiInActive() && peak (withMidi) > 0.05f && residualDb (plain, withMidi) > -20.0f,
+                   juce::String (l.name) + ": MIDI IN on plays the MIDI, not the pattern");
+        else
+            check (! p.midiInActive() && residualDb (plain, withMidi) < -900.0f,
+                   juce::String (l.name) + ": MIDI IN saved on falls back to the pattern, MIDI ignored (bit-exact to no MIDI)");
+
+        // the MIDI key
+        p.setMidiInMode (false);
+        std::unique_ptr<AutoDrumsAudioProcessorEditor> ed (dynamic_cast<AutoDrumsAudioProcessorEditor*> (p.createEditor()));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        ed->tick();
+        auto& key = ed->midiKeyForTests();
+        const bool padlock = (bool) key.getProperties().getWithDefault ("locked", false);
+        key.setState (juce::Button::buttonDown);
+        key.mouseUp (mouse (key, false));
+        ed->tick();
+        if (l.works)
+        {
+            check (! padlock && p.getMidiInMode() && key.getButtonText() == "MIDI IN", juce::String (l.name) + ": no padlock, a click turns MIDI IN on");
+        }
+        else
+        {
+            check (padlock && ! p.getMidiInMode() && ! key.getToggleState() && key.getButtonText() == "MIDI",
+                   juce::String (l.name) + ": padlock on the MIDI key, a click doesn't turn MIDI IN on");
+            bool panel = false;
+            for (auto* c : ed->getChildren()) if (dynamic_cast<ProPanel*> (c) != nullptr && c->isVisible()) panel = true;
+            check (panel, juce::String (l.name) + ": the click opens the upgrade panel (MIDI IN IS AN UPGRADE FEATURE)");
+            if (l.kind == hz::LicenceInfo::none)
+            {
+                save (*ed, outDir.getChildFile ("midi-in-free-click.png"));
+                for (auto* c : ed->getChildren()) if (dynamic_cast<ProPanel*> (c) != nullptr) c->setVisible (false);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+                save (*ed, outDir.getChildFile ("midi-in-free.png"));
+            }
+            // dragging the pattern out as MIDI stays free: the export works
+            auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AutoDrumsMidiInFree.mid");
+            check (p.exportMidiPattern (f) && f.getSize() > 100, juce::String (l.name) + ": MIDI drag-out (export) still works");
+            f.deleteFile();
+        }
+        ed = nullptr;
+        p.setPlayHead (nullptr);
+    }
+
+    // licence lost and back: a Pro session with MIDI IN on, opened free = the pattern; with the licence back = MIDI IN
+    Head head;
+    AutoDrumsAudioProcessor p;
+    prepare (p, head);
+    p.setMidiInMode (true);
+    juce::MemoryBlock mb;
+    p.getStateInformation (mb);
+    AutoDrumsAudioProcessor q;
+    q.setPlayHead (&head);
+    q.prepareToPlay (sr, 1024);
+    setLicence (q, hz::LicenceInfo::none);
+    q.setStateInformation (mb.getData(), (int) mb.getSize());
+    head.pos = 0;
+    const auto freeRun = run (q, head, bar, 512);
+    check (! q.midiInActive() && peak (freeRun) > 0.05f, "a Pro song with MIDI IN on, opened free: the pattern plays");
+    setLicence (q, hz::LicenceInfo::pro);
+    q.prepareToPlay (sr, 1024);
+    head.pos = 0;
+    check (q.midiInActive() && peak (run (q, head, bar, 512)) == 0.0f, "licence back: MIDI IN is on again (silent with no notes)");
+    q.setPlayHead (nullptr);
+    p.setPlayHead (nullptr);
+}
 }
 
 int main (int argc, char** argv)
@@ -387,6 +478,7 @@ int main (int argc, char** argv)
     modes();
     state();
     ui (outDir);
+    licences (outDir);
 
     unsetenv ("AUTODRUMS_DATA_DIR");
     std::printf ("\n%d passed, %d failed\n", passes, fails);
