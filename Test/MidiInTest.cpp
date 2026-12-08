@@ -260,6 +260,18 @@ void modes()
     p.prepareToPlay (sr, 1024);
     head.pos = 0;
     check (peak (run (p, head, 24000, 512, { { 100, 35, 127 } })) > 0.05f, "GM alias: note 35 plays the kick");
+    {   // 8 Dec layout: white keys from C1 in the on-screen order, every lane round-trips, old 2.1 notes still land
+        const int white[] = { 36, 38, 40, 41, 43, 45, 47, 48, 50, 52, 53, 55, 57, 59 };
+        const auto& order = AutoDrumsAudioProcessor::displayLanes();
+        bool ok = order.size() == 14;
+        for (size_t i = 0; ok && i < order.size(); ++i)
+            ok = DrumEngine::midiNoteForLane (order[i]) == white[i] && DrumEngine::laneForLiveNote (white[i]) == (int) order[i]
+                 && DrumEngine::laneForMidiNote (white[i]) == order[i];
+        check (ok, "note map: lanes sit on C1 D1 E1 F1 G1 A1 B1 C2 D2 E2 F2 G2 A2 B2 in screen order, export = import");
+        check (DrumEngine::laneForLiveNote (70) == (int) DrumLane::shaker && DrumEngine::laneForLiveNote (75) == (int) DrumLane::percussion
+               && DrumEngine::laneForLiveNote (42) == (int) DrumLane::closedHat && DrumEngine::laneForLiveNote (79) == (int) DrumLane::extra4,
+               "2.1 export notes (shaker 70, perc 75, hat 42, extra 4 79) still play their lanes");
+    }
     // velocity: half the velocity, half the level
     p.prepareToPlay (sr, 1024); head.pos = 0;
     const auto loud = peak (run (p, head, 24000, 512, { { 100, 36, 127 } }));

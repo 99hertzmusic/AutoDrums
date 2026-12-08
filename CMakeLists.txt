@@ -2,11 +2,17 @@ cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Build universal macOS binaries")
 
+# must come before project(): after it the cache already holds an empty value and this line did nothing,
+# so 2.0-2.2 builds only loaded on the build Mac's macOS (26.5). 8 Dec 2026.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
+endif()
+
 project(AutoDrums VERSION 2.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 option(AUTODRUMS_BUILD_STANDALONE "Build the internal standalone authoring app" ON)
 
 set(AUTODRUMS_FORMATS VST3)

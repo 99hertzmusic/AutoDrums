@@ -132,20 +132,28 @@ public:
     void setMidiInMode (bool on) { midiIn = on; }
     bool getMidiInMode() const { return midiIn; }
     // The lane a note plays: first the exact note the MIDI export writes for each lane (so exported MIDI is 1:1),
-    // then the usual GM drum aliases (35 kick, 40 snare, 44 pedal hat, 57 crash 2, 69 cabasa, toms). Else -1 = ignored.
+    // then the 2.1 export notes + GM aliases on the black keys / high notes. Else -1 = ignored.
     static int laneForLiveNote (int note)
     {
         for (int l = 0; l < laneCount; ++l)
             if (midiNoteForLane ((DrumLane) l) == note)
                 return l;
+        // the black keys and high notes keep their 2.1 / GM meaning, so MIDI dragged out of older versions
+        // and GM drum files still play the right lanes (white keys C1-B2 are the new layout above)
         switch (note)
         {
             case 35: return (int) DrumLane::kick;
-            case 40: return (int) DrumLane::snare;
-            case 44: return (int) DrumLane::closedHat;
-            case 57: return (int) DrumLane::crash;
-            case 69: return (int) DrumLane::shaker;
-            case 41: case 43: case 47: case 48: case 50: return (int) DrumLane::tom;
+            case 37: return (int) DrumLane::rim;
+            case 39: return (int) DrumLane::clap;
+            case 42: case 44: return (int) DrumLane::closedHat;
+            case 46: return (int) DrumLane::openHat;
+            case 49: return (int) DrumLane::crash;
+            case 69: case 70: return (int) DrumLane::shaker;
+            case 75: return (int) DrumLane::percussion;
+            case 76: return (int) DrumLane::extra1;
+            case 77: return (int) DrumLane::extra2;
+            case 78: return (int) DrumLane::extra3;
+            case 79: return (int) DrumLane::extra4;
             default: return -1;
         }
     }
@@ -1392,57 +1400,43 @@ private:
         return env;
     }
 
+ public:   // the note map (tests check it)
+    // 2.2.0 (Sam, 8 Dec): white keys from C1 in the on-screen lane order, so the piano roll reads like the grid
+    // (upside down): kick C1, clap D1, snare E1, closed hat F1, open hat G1, rim A1, shaker B1, tom C2,
+    // perc D2, crash E2, extras F2 G2 A2 B2.
     static int midiNoteForLane (DrumLane lane)
     {
         switch (lane)
         {
             case DrumLane::kick:       return 36;
-            case DrumLane::clap:       return 39;
-            case DrumLane::snare:      return 38;
-            case DrumLane::openHat:    return 46;
-            case DrumLane::closedHat:  return 42;
-            case DrumLane::crash:      return 49;
-            case DrumLane::percussion: return 75;
-            case DrumLane::extra1:     return 76;
-            case DrumLane::extra2:     return 77;
-            case DrumLane::extra3:     return 78;
-            case DrumLane::extra4:     return 79;
-            case DrumLane::rim:        return 37;
-            case DrumLane::shaker:     return 70;
-            case DrumLane::tom:        return 45;
+            case DrumLane::clap:       return 38;
+            case DrumLane::snare:      return 40;
+            case DrumLane::closedHat:  return 41;
+            case DrumLane::openHat:    return 43;
+            case DrumLane::rim:        return 45;
+            case DrumLane::shaker:     return 47;
+            case DrumLane::tom:        return 48;
+            case DrumLane::percussion: return 50;
+            case DrumLane::crash:      return 52;
+            case DrumLane::extra1:     return 53;
+            case DrumLane::extra2:     return 55;
+            case DrumLane::extra3:     return 57;
+            case DrumLane::extra4:     return 59;
             case DrumLane::count:      break;
         }
 
         return 36;
     }
 
+    // MIDI files dropped in as a pattern: the same map as MIDI IN (old exports and GM files still land right);
+    // anything else goes to extra 1, as before.
     static DrumLane laneForMidiNote (int note)
     {
-        switch (note)
-        {
-            case 35:
-            case 36: return DrumLane::kick;
-            case 39: return DrumLane::clap;
-            case 38:
-            case 40: return DrumLane::snare;
-            case 46: return DrumLane::openHat;
-            case 42:
-            case 44: return DrumLane::closedHat;
-            case 49:
-            case 57: return DrumLane::crash;
-            case 75:
-            case 76:
-            case 77: return DrumLane::percussion;
-            case 37: return DrumLane::rim;
-            case 69:
-            case 70: return DrumLane::shaker;
-            case 41: case 43: case 45: case 47: case 48: case 50: return DrumLane::tom;
-            default: break;
-        }
-
-        return DrumLane::extra1;
+        const auto l = laneForLiveNote (note);
+        return l >= 0 ? (DrumLane) l : DrumLane::extra1;
     }
 
+ private:
     static juce::String detectKey (const juce::File& file, const juce::AudioBuffer<float>& buffer, double sampleRate)
     {
         const auto fromName = detectKeyFromName (file.getFileNameWithoutExtension());
