@@ -936,7 +936,7 @@ void AutoDrumsAudioProcessorEditor::selectLane (DrumLane lane)
 void AutoDrumsAudioProcessorEditor::loadIntoLane (DrumLane lane, const juce::File& f)
 {
     if (proc.laneLocked (lane)) { openPro ("RIM, SHAKER AND TOM ARE IN THE UPGRADE"); return; }
-    if (proc.loadSample (lane, f))
+    if (proc.loadSampleUndoable (lane, f))
     {
         proc.library->addRecent (f.getFullPathName());
         if (! proc.hostPlaying.load()) proc.previewFile (f);

@@ -756,9 +756,9 @@ AutoDrumsAudioProcessor::PatternSnap AutoDrumsAudioProcessor::capturePattern (co
     return s;
 }
 
-void AutoDrumsAudioProcessor::checkpoint()
+bool AutoDrumsAudioProcessor::matchesLatest() const
 {
-    if (history.empty()) { pushHistory ("Start"); return; }
+    if (history.empty()) return false;
     const auto now = capturePattern ("Your edits");
     const auto& last = history[(size_t) historyPos];
     bool same = now.bars == last.bars && now.steps.size() == last.steps.size() && now.kit.size() == last.kit.size();
@@ -768,7 +768,27 @@ void AutoDrumsAudioProcessor::checkpoint()
         same = a.active == b.active && (! a.active || (std::abs (a.velocity - b.velocity) < 0.001f && a.userVel == b.userVel));
     }
     for (size_t i = 0; same && i < now.kit.size(); ++i) same = now.kit[i].data == last.kit[i].data;
-    if (! same) pushHistory ("Your edits");
+    return same;
+}
+
+void AutoDrumsAudioProcessor::checkpoint()
+{
+    if (history.empty()) { pushHistory ("Start"); return; }
+    if (! matchesLatest()) pushHistory ("Your edits");
+}
+
+bool AutoDrumsAudioProcessor::loadSampleUndoable (DrumLane lane, const juce::File& file)
+{
+    const auto tag = "SOUND " + laneTitle (lane);
+    // Still clicking through sounds on this lane (nothing else changed): one step, so UNDO goes back to the sound you started with
+    const bool merge = historyPos > 0 && historyPos + 1 == (int) history.size()
+                       && history.back().label.startsWith (tag + ":") && matchesLatest();
+    if (! merge) checkpoint();   // keep the sound you had (and any hand edits) as the step UNDO goes back to
+    if (! loadSample (lane, file)) return false;
+    const auto label = tag + ": " + file.getFileNameWithoutExtension();
+    if (merge) history.back() = capturePattern (label);
+    else pushHistory (label);
+    return true;
 }
 
 void AutoDrumsAudioProcessor::restorePattern (const PatternSnap& s)

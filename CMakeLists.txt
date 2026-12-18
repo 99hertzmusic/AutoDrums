@@ -9,7 +9,7 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
-project(AutoDrums VERSION 2.2.1 LANGUAGES C CXX)
+project(AutoDrums VERSION 2.2.2 LANGUAGES C CXX)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")   # 8 Dec 2026: self-contained Windows build, no VC++ redist needed
 
 set(CMAKE_CXX_STANDARD 17)
@@ -158,6 +158,19 @@ if(AUTODRUMS_BUILD_TEST)
         target_compile_options(AutoDrumsMidiInTest PRIVATE -Wno-implicit-int-conversion-on-negation -Wno-switch-enum)
     endif()
     target_link_libraries(AutoDrumsMidiInTest PRIVATE AutoDrumsAssets ${AUTODRUMS_RULES_LIB} juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography juce::juce_recommended_config_flags)
+
+    # 2.2.2: UNDO after loading a sample brings the old sound back
+    juce_add_console_app(AutoDrumsUndoSampleTest PRODUCT_NAME "AutoDrumsUndoSampleTest")
+    juce_generate_juce_header(AutoDrumsUndoSampleTest)
+    target_sources(AutoDrumsUndoSampleTest PRIVATE Test/UndoSampleTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/FinderPanel.cpp ${AUTODRUMS_CORE_SOURCES})
+    target_compile_definitions(AutoDrumsUndoSampleTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
+        ${AUTODRUMS_RULES_DEF} AUTODRUMS_TEST=1 JucePlugin_VersionString="${PROJECT_VERSION}" JucePlugin_Name="AutoDrums" JUCE_MODAL_LOOPS_PERMITTED=1
+        JucePlugin_Build_Standalone=0)
+    target_include_directories(AutoDrumsUndoSampleTest PRIVATE Source)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(AutoDrumsUndoSampleTest PRIVATE -Wno-implicit-int-conversion-on-negation -Wno-switch-enum)
+    endif()
+    target_link_libraries(AutoDrumsUndoSampleTest PRIVATE AutoDrumsAssets ${AUTODRUMS_RULES_LIB} juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography juce::juce_recommended_config_flags)
 endif()
 
 juce_add_console_app(AutoDrumsStressTest

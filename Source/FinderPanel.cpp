@@ -709,7 +709,7 @@ void FinderPanel::audition (int row, bool forceLoad)
     const auto& e = snap->entries[(size_t) rows[(size_t) row]];
     const juce::File f (e.path);
     const bool load = (forceLoad || proc.library->live()) && ! proc.laneLocked (lane);
-    if (load && proc.loadSample (lane, f))
+    if (load && proc.loadSampleUndoable (lane, f))
     {
         proc.library->addRecent (e.path);
         if (! proc.hostPlaying.load()) proc.previewFile (f);   // stopped: hear it now; playing: it lands on the next hit

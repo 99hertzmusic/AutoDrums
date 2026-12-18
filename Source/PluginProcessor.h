@@ -73,6 +73,9 @@ public:
 
     // Decodes off the engine lock, then swaps the sound in (live, while the pattern plays).
     bool loadSample (DrumLane lane, const juce::File& file);
+    // A sound you picked (dragged in or clicked in DRUM FINDER): UNDO brings the sound before it back.
+    // Clicking through several sounds on the same lane in a row is one UNDO step (back to where you started).
+    bool loadSampleUndoable (DrumLane lane, const juce::File& file);
     // One-shot audition of a file, heard right away (transport running or not).
     bool previewFile (const juce::File& file, float gainDb = -3.0f);
     void stopPreview();
@@ -129,6 +132,7 @@ public:
     // Before a change (RANDOM, SHUFFLE KIT, ...): saves what you have now if it isn't already the latest history
     // entry (hand-made edits, sounds picked in DRUM FINDER), so UNDO goes back to exactly that.
     void checkpoint();
+    bool matchesLatest() const;                    // nothing changed since the current history entry
     PatternSnap capturePattern (const juce::String& label) const;
     void restorePattern (const PatternSnap&);
     void pushHistory (const juce::String& label);
