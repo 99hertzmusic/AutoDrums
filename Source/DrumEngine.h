@@ -177,7 +177,7 @@ public:
             const auto base = bar * stepsPerBar;
 
             for (auto step : { 0, 4, 8, 12 })
-                setStep (DrumLane::kick, base + step, true, step == 0 ? 1.0f : 0.94f);
+                setStep (DrumLane::kick, base + step, true, 1.0f);   // four-on-the-floor kicks all full
 
             for (auto step : { 4, 12 })
                 setStep (DrumLane::clap, base + step, true, 0.92f);
@@ -483,8 +483,8 @@ public:
 
                 const auto tick = midiTickForStep ((DrumLane) lane, step);
                 const auto note = midiNoteForLane ((DrumLane) lane);
-                const auto exportHuman = humanVelocityForStep ((DrumLane) lane, step);
-                const auto vel = (juce::uint8) juce::jlimit (1, 127, (int) std::round (s.velocity * exportHuman * 127.0f));
+                // the MIDI is exactly what the grid shows (Sam 18 Dec): no hidden velocity changes
+                const auto vel = (juce::uint8) juce::jlimit (1, 127, (int) std::round (s.velocity * 127.0f));
                 seq.addEvent (juce::MidiMessage::noteOn (10, note, vel), tick);
                 seq.addEvent (juce::MidiMessage::noteOff (10, note), tick + 80);
             }
@@ -1176,10 +1176,9 @@ private:
             if (! s.active)
                 continue;
 
-            const auto human = humanVelocityForStep (drumLane, step);
             const auto laneGain = juce::Decibels::decibelsToGain (laneLevelDb[(size_t) lane]);
             const auto laneOffset = (int) std::round (swingOffsetForStep (drumLane, step) * samplesPerStep);
-            trigger (drumLane, offset + laneOffset, s.velocity * human * laneGain);
+            trigger (drumLane, offset + laneOffset, s.velocity * laneGain);   // what you see is what plays
         }
     }
 
@@ -1201,11 +1200,6 @@ private:
         constexpr int ticksPerStep = 240;
         const auto swung = ((double) step + swingOffsetForStep (lane, step)) * (double) ticksPerStep;
         return juce::jmax (0, (int) std::round (swung));
-    }
-
-    float humanVelocityForStep (DrumLane lane, int step) const
-    {
-        return 0.93f + 0.07f * pseudoRandom01 (step + (int) lane * 113 + (int) (variation * 997.0f));
     }
 
     void trigger (DrumLane lane, int offset, float velocity)
@@ -1387,7 +1381,7 @@ private:
     {
         switch (lane)
         {
-            case DrumLane::kick:         return step % 8 == 0 ? 1.0f : 0.86f;
+            case DrumLane::kick:         return 1.0f;   // every kick you click is full (Sam 18 Dec: beats 2 + 4 came out quieter)
             case DrumLane::clap:         return 0.92f;
             case DrumLane::snare:        return 0.30f;
             case DrumLane::openHat:      return 0.70f;
