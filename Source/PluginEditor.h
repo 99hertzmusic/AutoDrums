@@ -101,6 +101,7 @@ public:
     bool midiIn = false;
     std::array<int, DrumEngine::laneCount> liveStep {};
     std::array<juce::uint32, DrumEngine::laneCount> liveUntil {};
+    std::array<float, DrumEngine::laneCount> liveVel {};   // incoming velocity 0-1: the light fades with it
     bool liveLit (int lane, int step) const { return midiIn && liveStep[(size_t) lane] == step && juce::Time::getMillisecondCounter() < liveUntil[(size_t) lane]; }
 
 private:

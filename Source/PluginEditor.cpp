@@ -264,11 +264,12 @@ void LaneGrid::paint (juce::Graphics& g)
                 g.setColour (s == playStep ? juce::Colour (0xff3b3d42) : (beat ? Pal::cellBeat : Pal::cell));
                 g.fillRoundedRectangle (c, 3.0f);
                 if (liveLit ((int) lane, s) && ! locked)
-                {   // MIDI IN: a hit coming in lights its cell (pattern hit there or not)
+                {   // MIDI IN: a hit coming in lights its cell (pattern hit there or not), as bright as its velocity
                     const auto col = LaneCol::forLane ((int) lane);
-                    g.setColour (col.withAlpha (0.35f));
+                    const float v = juce::jlimit (0.12f, 1.0f, liveVel[(size_t) lane]);
+                    g.setColour (col.withAlpha (0.35f * v));
                     g.fillRoundedRectangle (c.expanded (2.0f), 4.0f);
-                    g.setColour (col.brighter (0.6f));
+                    g.setColour (col.brighter (0.6f).withAlpha (v));
                     g.fillRoundedRectangle (c.reduced (1.0f), 2.5f);
                 }
                 else if (st.active)
@@ -1038,6 +1039,7 @@ void AutoDrumsAudioProcessorEditor::timerCallback()
             {
                 seenLiveHits[(size_t) l] = c;
                 grid.liveStep[(size_t) l] = proc.liveHitStep (l);
+                grid.liveVel[(size_t) l] = proc.liveHitVelocity (l);
                 grid.liveUntil[(size_t) l] = now + 150;
                 any = true;
             }

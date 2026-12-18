@@ -50,7 +50,7 @@ public:
         laneSwing.fill (0.18f);
         laneDecayMs.fill (100.0f);
         laneReleaseMs.fill (12.0f);
-        for (int l = 0; l < laneCount; ++l) { liveHitStep[(size_t) l].store (-1); liveHitCount[(size_t) l].store (0); }
+        for (int l = 0; l < laneCount; ++l) { liveHitStep[(size_t) l].store (-1); liveHitCount[(size_t) l].store (0); liveHitVel[(size_t) l].store (1.0f); }
     }
 
     void prepare (double sampleRate, int maxBlockSize)
@@ -160,6 +160,7 @@ public:
     // For the grid: the step each lane's last incoming hit landed on, and a count that goes up on every hit.
     int getLiveHitStep (int lane) const { return liveHitStep[(size_t) lane].load (std::memory_order_relaxed); }
     uint32_t getLiveHitCount (int lane) const { return liveHitCount[(size_t) lane].load (std::memory_order_relaxed); }
+    float getLiveHitVelocity (int lane) const { return liveHitVel[(size_t) lane].load (std::memory_order_relaxed); }
     void setExportGainDb (float db) { exportGainDb = db; }
 
     void setDefaultPattern()
@@ -766,6 +767,7 @@ private:
     bool livePlaying = false;   // MIDI IN: the host was playing last block (a stop fades what's ringing, once)
     std::array<std::atomic<int>, laneCount> liveHitStep;
     std::array<std::atomic<uint32_t>, laneCount> liveHitCount;
+    std::array<std::atomic<float>, laneCount> liveHitVel;   // MIDI IN: the last hit's velocity, so its light fades like the grid
 
     // MIDI IN: every note-on fires its lane on the note's own sample in the block (sample-accurate), at the note's
     // velocity x the lane's level; mute / solo / the free version's locked lanes apply like the pattern. The swing
@@ -809,6 +811,7 @@ private:
             const auto step = ppq.hasValue() ? positiveModulo ((int) std::floor (*ppq * 4.0 + (double) offset / samplesPerStep + 0.25), lengthSteps)
                                              : currentStep.load();
             liveHitStep[(size_t) lane].store (step, std::memory_order_relaxed);
+            liveHitVel[(size_t) lane].store (msg.getFloatVelocity(), std::memory_order_relaxed);
             liveHitCount[(size_t) lane].fetch_add (1, std::memory_order_relaxed);
         }
     }

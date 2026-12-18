@@ -196,6 +196,7 @@ public:
     bool midiInActive() const { return midiInMode.load() && ad::gate::midiIn (unlocked.load()); }
     int liveHitStep (int lane) const { return engine.getLiveHitStep (lane); }
     uint32_t liveHitCount (int lane) const { return engine.getLiveHitCount (lane); }
+    float liveHitVelocity (int lane) const { return engine.getLiveHitVelocity (lane); }
     int currentStep() const { return engine.getCurrentStep(); }
     double getLastBpm() const { return lastKnownBpm.load(); }
 

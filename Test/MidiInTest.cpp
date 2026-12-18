@@ -278,6 +278,13 @@ void modes()
     p.prepareToPlay (sr, 1024); head.pos = 0;
     const auto soft = peak (run (p, head, 24000, 512, { { 100, 36, 64 } }));
     check (std::abs (soft / loud - 64.0f / 127.0f) < 0.01f, "velocity 64 plays at " + juce::String (soft / loud, 3) + " of velocity 127");
+    check (std::abs (p.liveHitVelocity ((int) DrumLane::kick) - 64.0f / 127.0f) < 0.001f, "the grid light for that hit fades to 64/127 (shown, not just heard)");
+    for (int v : { 1, 30, 100, 127 })
+    {   // every velocity you set in the DAW plays at exactly that level
+        p.prepareToPlay (sr, 1024); head.pos = 0;
+        const auto lvl = peak (run (p, head, 24000, 512, { { 100, 36, v } }));
+        check (std::abs (lvl / loud - (float) v / 127.0f) < 0.005f, "velocity " + juce::String (v) + " plays at " + juce::String (lvl / loud, 4) + " (want " + juce::String ((float) v / 127.0f, 4) + ")");
+    }
     // the lane's level knob applies
     p.setLaneLevel (DrumLane::kick, -6.0f);
     p.prepareToPlay (sr, 1024); head.pos = 0;
